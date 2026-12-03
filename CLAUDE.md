@@ -1,5 +1,7 @@
 # depot
 
+Jeff's personal software factory: GitHub issues in, agent-built PRs out, a bar that auto-merges or routes to Jeff. Built on `jeffrichley/waystation`.
+
 Runs per the handbook (`jeffrichley/handbook`); where this file differs, this file wins.
 
 ## Agent skills
