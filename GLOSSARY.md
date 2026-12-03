@@ -21,8 +21,20 @@ The deterministic part of the **Bar**: required checks green on the exact head c
 _Avoid_: CI check (for the whole gate)
 
 **Tier**:
-The class the **Bar** assigns one pull request: T0 (auto-merge), T1 (auto-merge unless the review flags it), T2 (**Escalation**).
+The class the **Bar** assigns one pull request: T0 (docs-only: auto-merge with no review), T1 (the **Assessor** cleared it: auto-merge), T2 (**Escalation**).
 _Avoid_: risk level, category
+
+**Protected path**:
+A path whose change always makes a pull request T2, whatever else it contains.
+_Avoid_: sensitive file, locked path
+
+**Assessor**:
+The agent, never the one that implemented the change, that reads a pull request that is neither T0 nor touching a **Protected path** and decides T1 or T2 by following the **Playbook**.
+_Avoid_: reviewer (for this role), triage agent, router
+
+**Playbook**:
+Jeff's rules the **Assessor** follows to decide T1 or T2.
+_Avoid_: prompt, policy
 
 **Escalation**:
 Routing a pull request to Jeff: the `needs-jeff` label plus a notification.
