@@ -1,8 +1,9 @@
 """One Ticket's run, end to end: guard, claim, run, push, open the PR.
 
 Core logic only. It speaks to GitHub through the `Forge` and to waystation and host git
-through the `Runner`, so both are faked in its tests. Until the Bar lands every PR it
-opens fails closed (T2, `needs-jeff`); that is the Forge's `open_pr` postcondition.
+through the `Runner`, so both are faked in its tests. A PR opens failing closed (T2,
+`needs-jeff`), the Forge's `open_pr` postcondition; the Bar (`depot.bar`) then stamps its
+real Tier, and if the Bar cannot run the PR stays T2.
 """
 
 import hashlib
@@ -27,6 +28,7 @@ from waystation import (
 )
 from waystation.results import Failure
 
+from depot.bar import run_bar
 from depot.config import HostConfig, RepoConfig, parse_repo_config
 from depot.forge.base import (
     AlreadyClaimedError,
@@ -34,8 +36,10 @@ from depot.forge.base import (
     Forge,
     ForgeError,
     PullRequest,
+    PullRequestRef,
     Scope,
     TicketState,
+    Tier,
 )
 from depot.runner.base import (
     ImageBrokenError,
@@ -76,6 +80,7 @@ class RunReport:
     detail: str
     pr: PullRequest | None = None
     run_id: str | None = None
+    tier: Tier | None = None  # the Bar's verdict on `pr`
 
 
 def addendum_text() -> str:
@@ -234,7 +239,7 @@ def run_ticket(  # noqa: PLR0913 - the injected pieces of one run
         report = runner.implement(request)
     except RunnerError as error:
         raise RunRefusedError(str(error)) from error
-    return _Attempt(forge, runner, repo, number, ticket.title).settle(report)
+    return _Attempt(forge, runner, repo, number, ticket.title, config).settle(report)
 
 
 @dataclass(frozen=True)
@@ -246,6 +251,7 @@ class _Attempt:
     repo: str
     number: int
     ticket_title: str
+    config: RepoConfig  # from the default branch, never the PR's branch
 
     def escalate(self, reason: str, run_id: str) -> RunReport:
         self.forge.escalate_ticket(self.repo, self.number, reason)
@@ -324,4 +330,14 @@ class _Attempt:
                 f"on {result.preserved} in the host clone.",
                 result.run_id,
             )
-        return RunReport(Outcome.PR_OPENED, pr.url, pr=pr, run_id=result.run_id)
+        return RunReport(
+            Outcome.PR_OPENED, pr.url, pr=pr, run_id=result.run_id, tier=self._bar(pr)
+        )
+
+    def _bar(self, pr: PullRequest) -> Tier:
+        """Sort the PR. If the Bar cannot run, the PR stays as it opened: T2."""
+        try:
+            ref = PullRequestRef(repo=pr.repo, number=pr.number)
+            return run_bar(self.forge, ref, self.number, self.config).tier
+        except ForgeError:
+            return Tier.T2
