@@ -6,11 +6,20 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import FakeDocker
+from depot import image as sandbox_image
 from depot.check import Services
 from depot.cli import app
 from depot.forge.fake import FakeForge
 
 GOOD_TOML = 'setup = "uv sync"\n'
+
+
+@pytest.fixture(autouse=True)
+def sandbox(fake_docker: FakeDocker) -> FakeDocker:
+    """A host with Docker and one good sandbox image, unless a test spoils it."""
+    sandbox_image.build_image("2.1.0", "1.0.0")
+    return fake_docker
 
 
 @pytest.fixture
@@ -155,3 +164,61 @@ def test_table_output_names_every_check_without_json(
     assert code == 0
     for name in ("app installed", "sandbox token", "depot.toml", "gate config"):
         assert name in output
+
+
+def test_check_reports_docker_and_the_image_smoke_check(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path
+) -> None:
+    """A host with Docker and a sound image reports both rows ok."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML)
+
+    code, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert code == 0
+    results = by_check(output)
+    assert results[("(host)", "docker")] == "ok"
+    assert results[("(host)", "image smoke check")] == "ok"
+
+
+def test_check_fails_when_the_image_does_not_list_the_plugin(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path, sandbox: FakeDocker
+) -> None:
+    """An image whose init line lacks the plugin fails the smoke row, exit 1."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML)
+    sandbox.script_init_line(plugins=[])
+
+    code, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert code == 1
+    assert by_check(output)[("(host)", "image smoke check")] == "fail"
+
+
+def test_check_fails_the_docker_row_when_no_image_is_built(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path, sandbox: FakeDocker
+) -> None:
+    """Docker answering with no image fails the image row, not the docker row."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML)
+    (sandbox.state / "images.json").write_text("{}")
+
+    code, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert code == 1
+    results = by_check(output)
+    assert results[("(host)", "docker")] == "ok"
+    assert results[("(host)", "image smoke check")] == "fail"
+
+
+def test_check_fails_the_docker_row_when_docker_is_missing(
+    cli: CliRunner,
+    forge: FakeForge,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No docker on PATH fails the docker row."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML)
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+
+    code, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert code == 1
+    assert by_check(output)[("(host)", "docker")] == "fail"

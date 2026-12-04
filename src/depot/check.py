@@ -1,7 +1,7 @@
 """`depot check`: validate setup before the daemon runs.
 
-This slice covers host config, each repo's App installation and tokens, `depot.toml`
-and Gate config. Docker and the image smoke check arrive with the image manager.
+It covers host config, each repo's App installation and tokens, `depot.toml` and Gate
+config, and the host's Docker and sandbox image (a smoke check of the image a run uses).
 """
 
 import socket
@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from depot import image as sandbox_image
 from depot.config import ConfigError, HostConfig, parse_repo_config, webhook_secret
 from depot.forge.base import AppNotInstalledError, Forge, ForgeError
 from depot.hoststate import HostState
@@ -119,6 +120,30 @@ def _check_repo(repo: str, forge: Forge) -> list[CheckResult]:
 def run_checks(host: HostConfig, forge: Forge) -> list[CheckResult]:
     """Run every check on every repo of the Watch list."""
     return [result for repo in host.repos for result in _check_repo(repo, forge)]
+
+
+def check_sandbox(host: HostConfig) -> list[CheckResult]:
+    """Report Docker and the sandbox image a run would use, smoke checked."""
+    sandbox_image.prepare_docker_env()
+    try:
+        images = sandbox_image.list_images()
+    except sandbox_image.ImageError as error:
+        return [
+            CheckResult(name="docker", repo=HOST, status=Status.FAIL, detail=str(error))
+        ]
+    results = [CheckResult(name="docker", repo=HOST, status=Status.OK)]
+    try:
+        image = sandbox_image.select_image(images, host.image_pin)
+    except sandbox_image.ImageError as error:
+        status, detail = Status.FAIL, str(error)
+    else:
+        ref = f"{sandbox_image.REPOSITORY}:{image.tag}"
+        problem = sandbox_image.smoke_check(ref, image.claude_code_version)
+        status, detail = (Status.OK, "") if problem is None else (Status.FAIL, problem)
+    results.append(
+        CheckResult(name="image smoke check", repo=HOST, status=status, detail=detail)
+    )
+    return results
 
 
 # --- webhook (ticket #42) -----------------------------------------------------------

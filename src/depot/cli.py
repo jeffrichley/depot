@@ -19,7 +19,7 @@ from rich.table import Table
 
 from depot import image as sandbox_image
 from depot.assessor import PLAYBOOK
-from depot.check import Services, check_webhook, exit_code, run_checks
+from depot.check import Services, check_sandbox, check_webhook, exit_code, run_checks
 from depot.config import (
     ConfigError,
     Credentials,
@@ -113,7 +113,11 @@ def check(
     try:
         host = load_host_config(resolve_config_path(config))
         services = _services(ctx)
-        results = [*run_checks(host, services.forge), *check_webhook(host)]
+        results = [
+            *run_checks(host, services.forge),
+            *check_sandbox(host),
+            *check_webhook(host),
+        ]
     except ConfigError as error:
         if as_json:
             typer.echo(json.dumps({"ok": False, "error": str(error)}))

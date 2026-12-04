@@ -424,7 +424,11 @@ def run_check(world: WatchWorld, config: str) -> dict[str, str]:
         obj=Services(forge=world.forge),
     )
     checks = json.loads(result.output)["checks"]
-    return {c["name"]: c["status"] for c in checks if c["repo"] == "(host)"}
+    return {
+        c["name"]: c["status"]
+        for c in checks
+        if c["repo"] == "(host)" and c["name"].startswith("webhook")
+    }
 
 
 def test_check_reports_the_webhook_off_when_no_port_is_set(world: WatchWorld) -> None:
