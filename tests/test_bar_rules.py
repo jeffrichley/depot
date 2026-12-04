@@ -244,9 +244,7 @@ class _Clears:
 
 def test_auto_merge_false_still_asks_the_assessor_and_records_its_tier() -> None:
     """Observe first: the PR is T2 by the brake, and the Assessor's own T1 is kept."""
-    diff = PullRequestDiff(
-        head_sha="h", files=(change("src/a.py", "@@\n+a"),)
-    )
+    diff = PullRequestDiff(head_sha="h", files=(change("src/a.py", "@@\n+a"),))
 
     decision = decide(
         PR,

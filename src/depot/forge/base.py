@@ -507,6 +507,13 @@ class Forge(Protocol):
         """The text of `depot.toml` on the default branch, or None if it has none."""
         ...
 
+    def has_ticket_label(self, repo: str) -> bool:
+        """Whether `repo` has the label that marks a Ticket (`ready-for-agent`).
+
+        Depot claims only labelled issues, so a repo without it yields nothing.
+        """
+        ...
+
     def verify_gate_config(self, repo: str) -> GateReport:
         """Check the repo's Gate: strict, pinned required check, admins bound, active."""
         ...

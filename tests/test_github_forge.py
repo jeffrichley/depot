@@ -67,6 +67,7 @@ class FakeGitHub:
             "bypass_actors": [],
         }
         self.depot_toml: str | None = "auto_merge = true\n"
+        self.labels = {"ready-for-agent"}
         self.pull: dict[str, Any] = {
             "number": 5,
             "node_id": "PR_node",
@@ -158,6 +159,10 @@ class FakeGitHub:
             if self.depot_toml is None:
                 return httpx.Response(404, json={"message": "Not Found"})
             return httpx.Response(200, text=self.depot_toml)
+        if path.startswith(f"/repos/{REPO}/labels/"):
+            if path.rsplit("/", 1)[1] in self.labels:
+                return httpx.Response(200, json={})
+            return httpx.Response(404, json={"message": "Not Found"})
         if path.startswith(f"/repos/{REPO}/rules/branches/"):
             return httpx.Response(200, json=self.rules)
         if path.startswith(f"/repos/{REPO}/rulesets/"):
@@ -261,6 +266,16 @@ def test_depot_toml_text_and_its_absence(
 
     github.depot_toml = None
     assert forge.read_depot_toml(REPO) is None
+
+
+def test_the_ticket_label_is_there_or_a_404_says_it_is_not(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A repo with `ready-for-agent` has it; one without reads False, not an error."""
+    assert forge.has_ticket_label(REPO)
+
+    github.labels.clear()
+    assert not forge.has_ticket_label(REPO)
 
 
 def test_remote_url_carries_the_token_of_its_scope(forge: GitHubForge) -> None:

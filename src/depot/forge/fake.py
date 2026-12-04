@@ -109,6 +109,7 @@ class FakeForge:
         self._clock = clock
         self._depot_tomls: dict[str, str | None] = {}
         self._gate_problems: dict[str, tuple[str, ...]] = {}
+        self._ticket_label: dict[str, bool] = {}
         self._open_gates: set[str] = set()
         self._minted = 0
         # Dispatch (ticket #27)
@@ -170,10 +171,15 @@ class FakeForge:
         repo: str,
         depot_toml: str | None = None,
         gate_problems: tuple[str, ...] = (),
+        ticket_label: bool = True,
     ) -> None:
-        """Install the App on `repo` with the given `depot.toml` and Gate problems."""
+        """Install the App on `repo` with the given `depot.toml` and Gate problems.
+
+        `ticket_label=False` is a repo with no `ready-for-agent` label.
+        """
         self._depot_tomls[repo] = depot_toml
         self._gate_problems[repo] = gate_problems
+        self._ticket_label[repo] = ticket_label
 
     def _require_installed(self, repo: str) -> None:
         if repo not in self._depot_tomls:
@@ -203,6 +209,11 @@ class FakeForge:
         """Return the repo's `depot.toml` text, if it has one."""
         self._require_installed(repo)
         return self._depot_tomls[repo]
+
+    def has_ticket_label(self, repo: str) -> bool:
+        """Whether the repo has the Ticket label."""
+        self._require_installed(repo)
+        return self._ticket_label[repo]
 
     def verify_gate_config(self, repo: str) -> GateReport:
         """Report the Gate problems set for the repo."""
