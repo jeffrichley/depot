@@ -18,21 +18,31 @@ from rich.console import Console
 from rich.table import Table
 
 from depot import image as sandbox_image
-from depot.check import Services, exit_code, run_checks
+from depot.check import Services, check_webhook, exit_code, run_checks
 from depot.config import (
     ConfigError,
     Credentials,
+    HostConfig,
     load_host_config,
     resolve_config_path,
+    webhook_secret,
 )
 from depot.dispatch import Outcome, RunRefusedError, run_ticket
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
-from depot.hoststate import FileHostState
+from depot.hoststate import FileHostState, HostState
 from depot.reverts import RevertScanStep
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
-from depot.watch import AlreadyWatchingError, Daemon, HostLock, default_lock_path
+from depot.watch import (
+    AlreadyWatchingError,
+    Daemon,
+    HostLock,
+    TimerWake,
+    Wake,
+    default_lock_path,
+)
+from depot.webhook import Trigger, WebhookReceiver
 
 INVALID_EXIT = 2  # exit code for an invalid config, per the 0/1/2 convention
 
@@ -88,7 +98,7 @@ def check(
     try:
         host = load_host_config(resolve_config_path(config))
         services = _services(ctx)
-        results = run_checks(host, services.forge)
+        results = [*run_checks(host, services.forge), *check_webhook(host)]
     except ConfigError as error:
         if as_json:
             typer.echo(json.dumps({"ok": False, "error": str(error)}))
@@ -300,23 +310,37 @@ def watch(
     )
     path = resolve_config_path(config)
     try:
-        load_host_config(path)  # fail at startup on a typo; later polls just skip
+        host = load_host_config(
+            path
+        )  # fail at startup on a typo; later polls just skip
         services = _services(ctx)
     except ConfigError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(INVALID_EXIT) from error
     try:
         lock = HostLock(services.lock_path or default_lock_path())
-        with lock:
+        with lock, contextlib.ExitStack() as stack:
+            host_state = services.host_state or FileHostState()
+            clock = services.clock or _real_clock
+            wake: Wake = services.wake or TimerWake()
+            host_state.set_webhook_listening(None)  # a crash may have left it set
+            _start_webhook(
+                stack,
+                host=host,
+                path=path,
+                wake=wake,
+                host_state=host_state,
+                clock=clock,
+            )
             daemon = Daemon(
                 load_host=lambda: load_host_config(path),
                 forge=services.forge,
                 runner=services.runner or WaystationRunner(),
                 host_name=services.host_name or socket.gethostname(),
-                host_state=services.host_state or FileHostState(),
-                clock=services.clock or _real_clock,
+                host_state=host_state,
+                clock=clock,
                 executor=services.executor,
-                wake=services.wake,
+                wake=wake,
             )
             # One line per ticket that adds a poll step, in the order they run.
             daemon.steps.append(RevertScanStep())
@@ -332,6 +356,49 @@ def watch(
     except AlreadyWatchingError as error:
         typer.echo(f"refused: {error}", err=True)
         raise typer.Exit(1) from error
+
+
+def _start_webhook(  # noqa: PLR0913 - the pieces the receiver wires to
+    stack: contextlib.ExitStack,
+    *,
+    host: HostConfig,
+    path: Path,
+    wake: Wake,
+    host_state: HostState,
+    clock: Callable[[], datetime],
+) -> None:
+    """Listen for webhooks when `webhook_port` and the secret are set; else polling only.
+
+    A listener that cannot start is logged and skipped: a webhook is only a wake-up, so
+    the daemon never depends on it.
+    """
+    if host.webhook_port is None:
+        return
+    if not isinstance(wake, Trigger):
+        logging.getLogger("depot.webhook").error("this wake cannot be triggered")
+        return
+    secret = webhook_secret()
+    if secret is None:
+        logging.getLogger("depot.webhook").error(
+            "webhook_port is set but DEPOT_WEBHOOK_SECRET is not: webhooks are off"
+        )
+        return
+    receiver = WebhookReceiver(
+        port=host.webhook_port,
+        secret=secret,
+        load_host=lambda: load_host_config(path),
+        wake=wake,
+        host_state=host_state,
+        clock=clock,
+    )
+    try:
+        stack.enter_context(receiver)
+    except OSError as error:
+        logging.getLogger("depot.webhook").error(
+            "cannot listen on port %s, so webhooks are off: %s",
+            host.webhook_port,
+            error,
+        )
 
 
 def _interval_reader(path: Path) -> Callable[[], float]:

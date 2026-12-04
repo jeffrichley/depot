@@ -63,3 +63,11 @@ def push_run(clone: Path, url: str, run_id: str, branch: str) -> None:
     local = f"waystation/{run_id}"
     _git(clone, "push", "--quiet", url, f"refs/heads/{local}:refs/heads/{branch}")
     _git(clone, "branch", "-D", local)
+
+
+def fetch_pull_head(clone: Path, url: str, number: int, sha: str) -> None:
+    """Fetch a PR's head into the clone, refusing if it is not exactly `sha`."""
+    _git(clone, "fetch", "--quiet", url, f"refs/pull/{number}/head")
+    head = _git(clone, "rev-parse", "FETCH_HEAD")
+    if head != sha:
+        raise RunnerError(f"PR #{number} head is {head[:12]}, not {sha[:12]}")

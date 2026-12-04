@@ -4,6 +4,7 @@ This slice covers host config, each repo's App installation and tokens, `depot.t
 and Gate config. Docker and the image smoke check arrive with the image manager.
 """
 
+import socket
 from collections.abc import Callable
 from concurrent.futures import Executor
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from depot.config import ConfigError, HostConfig, parse_repo_config
+from depot.config import ConfigError, HostConfig, parse_repo_config, webhook_secret
 from depot.forge.base import AppNotInstalledError, Forge, ForgeError
 from depot.hoststate import HostState
 from depot.runner.base import Runner
@@ -110,3 +111,50 @@ def _check_repo(repo: str, forge: Forge) -> list[CheckResult]:
 def run_checks(host: HostConfig, forge: Forge) -> list[CheckResult]:
     """Run every check on every repo of the Watch list."""
     return [result for repo in host.repos for result in _check_repo(repo, forge)]
+
+
+# --- webhook (ticket #42) -----------------------------------------------------------
+
+HOST = "(host)"  # the repo column of a check that is about the host, not a repo
+PROBE_TIMEOUT = 2.0
+
+
+def check_webhook(host: HostConfig) -> list[CheckResult]:
+    """Report the webhook: off, or its secret and whether its local port answers."""
+    if host.webhook_port is None:
+        return [
+            CheckResult(
+                name="webhook",
+                repo=HOST,
+                status=Status.OK,
+                detail="off (no webhook_port)",
+            )
+        ]
+    results = []
+    if webhook_secret() is None:
+        results.append(
+            CheckResult(
+                name="webhook secret",
+                repo=HOST,
+                status=Status.FAIL,
+                detail="DEPOT_WEBHOOK_SECRET is not set, so webhooks stay off",
+            )
+        )
+    else:
+        results.append(CheckResult(name="webhook secret", repo=HOST, status=Status.OK))
+    try:
+        with socket.create_connection(("127.0.0.1", host.webhook_port), PROBE_TIMEOUT):
+            pass
+        results.append(
+            CheckResult(name="webhook listener", repo=HOST, status=Status.OK)
+        )
+    except OSError:
+        results.append(
+            CheckResult(
+                name="webhook listener",
+                repo=HOST,
+                status=Status.FAIL,
+                detail=f"nothing listens on port {host.webhook_port}; start `depot watch`",
+            )
+        )
+    return results

@@ -490,6 +490,19 @@ def test_clearing_needs_jeff_puts_an_escalated_ticket_back_in_line(
     assert world.forge.get_ticket(world.repo, number).state is TicketState.UNCLAIMED
 
 
+def test_a_ticket_context_has_its_title_and_no_brief_until_one_is_commented(
+    world: World,
+) -> None:
+    """The Assessor's read of a fresh Ticket: its title and body, no brief, no parent."""
+    number = ticket_of(world)
+
+    context = world.forge.read_ticket_context(world.repo, number)
+
+    assert context.title
+    assert context.brief is None
+    assert context.parent_title is None
+
+
 # --- The watch daemon (ticket #34) ---------------------------------------------------
 
 
