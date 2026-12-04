@@ -17,9 +17,8 @@ from depot.forge.base import Token
 from depot.image import Image
 from depot.verdict import Verdict
 
-# The init line must list this plugin, and the Pocock plugin's skill we prompt with.
+# The init line must list this plugin, with no plugin errors.
 REQUIRED_PLUGIN = "mattpocock-skills"
-REQUIRED_SKILL = "mattpocock-skills:implement"
 
 
 class ImplementOutcome(BaseModel):

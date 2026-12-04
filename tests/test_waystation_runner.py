@@ -276,7 +276,7 @@ def test_a_failed_push_error_hides_the_credential(tmp_path: Path, remote: Path) 
     ["not json", "[1]", json.dumps({"type": "assistant"}), json.dumps(GOOD_INIT)],
 )
 def test_lines_that_are_not_a_bad_init_line_pass(line: str) -> None:
-    """Only an init line missing the plugin or skill, or with errors, is a problem."""
+    """Only an init line missing the plugin, or with plugin errors, is a problem."""
     assert check_init_line(line) is None
 
 
@@ -285,12 +285,16 @@ def test_lines_that_are_not_a_bad_init_line_pass(line: str) -> None:
     [
         {"plugins": []},
         {"plugin_errors": [{"plugin": "x", "type": "t", "message": "m"}]},
-        {"skills": ["tdd"]},
     ],
 )
 def test_a_bad_init_line_is_reported(change: dict[str, object]) -> None:
-    """A missing plugin, any plugin error, or a missing skill is a problem."""
+    """A missing plugin or any plugin error is a problem."""
     assert check_init_line(json.dumps({**GOOD_INIT, **change}))
+
+
+def test_an_init_line_with_the_plugin_and_no_listed_skills_passes() -> None:
+    """The spec asks for the plugin and no plugin errors, not for a skill in `skills`."""
+    assert check_init_line(json.dumps({**GOOD_INIT, "skills": []})) is None
 
 
 def test_leftover_paths_come_from_porcelain_output() -> None:
@@ -424,6 +428,17 @@ def test_the_assessor_agent_is_read_only_and_never_bypasses_permissions() -> Non
     denied = argv[argv.index("--disallowedTools") + 1 :]
     assert {"Edit", "Write", "NotebookEdit", "WebFetch"} <= set(denied)
     assert "bypassPermissions" not in argv
+
+
+def test_the_assessor_cannot_read_commit_messages() -> None:
+    """The Assessor judges the diff alone: no allowed command prints a commit message."""
+    agent = assessor_agent("claude-opus-5-5")
+    assert isinstance(agent, ClaudeCode)
+    argv = list(agent.command("p", {"type": "object"}).argv)
+
+    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--disallowedTools")]
+
+    assert not [a for a in allowed if a.startswith(("Bash(git log", "Bash(git show"))]
 
 
 # --- reap (ticket #34) ---------------------------------------------------------------

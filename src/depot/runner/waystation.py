@@ -35,7 +35,6 @@ from depot.limits import LimitWatch
 from depot.runner import hostgit
 from depot.runner.base import (
     REQUIRED_PLUGIN,
-    REQUIRED_SKILL,
     AssessReport,
     AssessRequest,
     ImageBrokenError,
@@ -87,8 +86,6 @@ def check_init_line(raw: str) -> str | None:
         return f"init line does not list {REQUIRED_PLUGIN}"
     if line.get("plugin_errors"):
         return f"init line shows plugin_errors: {line['plugin_errors']}"
-    if REQUIRED_SKILL not in line.get("skills", []):
-        return f"init line does not list the skill {REQUIRED_SKILL}"
     return None
 
 
@@ -119,7 +116,8 @@ def leftover_paths(porcelain: str) -> tuple[str, ...]:
 
 # Read-only by Claude Code's own rules, on top of the container and the read token: only
 # the read tools exist, `dontAsk` denies whatever is not pre-approved, and the editing
-# and web tools are removed. Bash is limited to read-only git and listing commands.
+# and web tools are removed. Bash is limited to read-only git and listing commands, and
+# never `git log` or `git show`: the Assessor must not see commit messages.
 ASSESSOR_ARGS = (
     "--tools",
     "Read,Grep,Glob,Bash",
@@ -128,8 +126,6 @@ ASSESSOR_ARGS = (
     "Grep",
     "Glob",
     "Bash(git diff *)",
-    "Bash(git log *)",
-    "Bash(git show *)",
     "Bash(git status *)",
     "Bash(cat *)",
     "Bash(ls *)",
