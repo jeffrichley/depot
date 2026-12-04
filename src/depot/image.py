@@ -22,6 +22,10 @@ RECIPE_DIR = Path(__file__).with_name("image")
 
 _CLAUDE_CODE_LATEST = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest"
 _PLUGIN_MANIFEST = "https://raw.githubusercontent.com/mattpocock/skills/main/.claude-plugin/plugin.json"
+_GUIDE_PRESENT = (
+    "test -s /home/agent/.claude/drill-sergeant/SKILL.md"
+    " && grep -q drill-sergeant /home/agent/.claude/CLAUDE.md"
+)
 _STAGING = "building-"  # a new image lives under this tag until its smoke check passes
 _LABEL_CLAUDE = "depot.claude-code-version"
 _LABEL_PLUGIN = "depot.plugin-version"
@@ -198,7 +202,9 @@ def prune(pin: str | None = None) -> list[str]:
 
 
 def smoke_check(ref: str, claude_code_version: str) -> str | None:
-    """Run the image: `claude --version`, then the init line must list the plugin.
+    """Run the image: `claude --version`, the drill-sergeant guide, then the init line.
+
+    The init line must list the plugin.
 
     Args:
         ref: The image reference, `depot-sandbox:<tag>`.
@@ -210,6 +216,9 @@ def smoke_check(ref: str, claude_code_version: str) -> str | None:
     version = _docker(["run", "--rm", ref, "claude", "--version"])
     if version.returncode != 0 or claude_code_version not in version.stdout:
         return f"`claude --version` did not report {claude_code_version}"
+    guide = _docker(["run", "--rm", ref, "sh", "-c", _GUIDE_PRESENT])
+    if guide.returncode != 0:
+        return "the drill-sergeant agent guide is not in the image"
     init_run = _docker(
         [
             "run",

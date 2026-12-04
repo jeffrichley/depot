@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from typer.testing import CliRunner
@@ -153,6 +154,45 @@ def test_a_build_whose_init_line_shows_plugin_errors_fails(
 
     assert result.exit_code == 1
     assert fake_docker.tags() == []
+
+
+def test_a_build_whose_image_lacks_the_drill_sergeant_guide_fails(
+    cli: CliRunner, fake_docker: FakeDocker
+) -> None:
+    """The smoke check fails the build when the guide is not in the image."""
+    fake_docker.script(guide_missing=True)
+
+    result = build(cli)
+
+    assert result.exit_code == 1
+    assert fake_docker.tags() == []
+
+
+def test_a_build_whose_image_carries_the_guide_passes(
+    cli: CliRunner, fake_docker: FakeDocker
+) -> None:
+    """An image with the guide installed passes the smoke check and is kept."""
+    result = build(cli)
+
+    assert result.exit_code == 0, result.output
+    assert len(fake_docker.tags()) == 1
+
+
+def test_the_recipe_pins_drill_sergeant_to_a_commit_and_installs_its_guide() -> None:
+    """The recipe installs drill-sergeant at a full commit SHA, then its guide."""
+    recipe = (sandbox_image.RECIPE_DIR / "Dockerfile").read_text()
+
+    assert re.search(r"ARG DRILL_SERGEANT_REF=[0-9a-f]{40}\b", recipe)
+    assert "agent-guide --install" in recipe
+
+
+def test_the_recipe_gates_the_guide_on_a_python_repo() -> None:
+    """Claude is told to read the guide only in a repo that has a pyproject.toml."""
+    recipe = (sandbox_image.RECIPE_DIR / "Dockerfile").read_text()
+    gate = next(line for line in recipe.splitlines() if "If the repo has" in line)
+
+    assert "pyproject.toml" in gate and "SKILL.md" in gate
+    assert "/home/agent/.claude/CLAUDE.md" in recipe
 
 
 def test_build_without_versions_resolves_the_newest(
