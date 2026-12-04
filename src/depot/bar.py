@@ -16,11 +16,14 @@ from typing import Protocol
 
 from depot.config import ConfigError, RepoConfig, parse_repo_config
 from depot.forge.base import (
+    DecidingPath,
+    DecisionRecord,
     FileChange,
     Forge,
     PullRequestDiff,
     PullRequestRef,
     Tier,
+    VerdictRecord,
 )
 
 # Added lines that silence a check. `drill: waive` is pytest-drill-sergeant's waiver.
@@ -76,6 +79,13 @@ class Assessment:
 
     tier: Tier
     reasons: tuple[str, ...]
+    # The facts behind the Tier, for the decision record (all None for a bare stub).
+    verdict: VerdictRecord | None = None
+    playbook_sha: str | None = None
+    model: str | None = None
+    attempts: int | None = None
+    timed_out: bool = False
+    fail_closed: bool = False  # no usable verdict: T2 because it could not be judged
 
 
 class Assessor(Protocol):
@@ -91,7 +101,9 @@ class NoAssessor:
 
     def assess(self, pr: PullRequestRef, diff: PullRequestDiff) -> Assessment:  # noqa: ARG002 - the seam's signature
         """Always T2: there is nobody to clear it."""
-        return Assessment(Tier.T2, ("needs the Assessor, which has not landed",))
+        return Assessment(
+            Tier.T2, ("needs the Assessor, which has not landed",), fail_closed=True
+        )
 
 
 @dataclass(frozen=True)
@@ -101,6 +113,8 @@ class Decision:
     tier: Tier
     reasons: tuple[str, ...]
     files: tuple[FileVerdict, ...]
+    path: DecidingPath
+    assessment: Assessment | None = None  # set only when the Assessor was asked
 
 
 @lru_cache(maxsize=256)
@@ -220,25 +234,31 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
     """
     files = tuple(classify_file(change, config) for change in diff.files)
     if paused is not None:
-        return Decision(Tier.T2, (f"repo is Paused: {paused}",), files)
-    reasons: list[str] = []
+        return Decision(
+            Tier.T2, (f"repo is Paused: {paused}",), files, DecidingPath.PAUSE
+        )
+    # Each reason with the rule that raised it; the first one fired names the path.
+    fired: list[tuple[DecidingPath, str]] = []
     if not config.auto_merge:
-        reasons.append("`auto_merge = false` in depot.toml")
+        fired.append(
+            (DecidingPath.AUTO_MERGE_OFF, "`auto_merge = false` in depot.toml")
+        )
     if ticket_edited:
-        reasons.append("Ticket edited mid-run")
+        fired.append((DecidingPath.EDITED_TICKET, "Ticket edited mid-run"))
     if not diff.files:
-        reasons.append("the PR changes no files")
-    reasons.extend(
-        f"Protected path: `{f.path}` ({f.rule})"
+        fired.append((DecidingPath.NO_FILES, "the PR changes no files"))
+    fired.extend(
+        (DecidingPath.PROTECTED_PATH, f"Protected path: `{f.path}` ({f.rule})")
         for f in files
         if f.category is Category.PROTECTED
     )
-    reasons.extend(
-        f"suppression in `{s.path}`: `{s.line}`" for s in find_suppressions(diff.files)
+    fired.extend(
+        (DecidingPath.SUPPRESSION, f"suppression in `{s.path}`: `{s.line}`")
+        for s in find_suppressions(diff.files)
     )
     lines = sum(c.additions + c.deletions for c in diff.files)
-    if reasons:
-        return Decision(Tier.T2, tuple(reasons), files)
+    if fired:
+        return Decision(Tier.T2, tuple(r for _, r in fired), files, fired[0][0])
     # Over the cap, docs-only is no longer T0: the Assessor judges it like any change.
     if (
         files
@@ -246,10 +266,14 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         and lines <= config.t0_max_lines
     ):
         return Decision(
-            Tier.T0, (f"every file is a T0 path, {lines} changed lines",), files
+            Tier.T0,
+            (f"every file is a T0 path, {lines} changed lines",),
+            files,
+            DecidingPath.T0_RULE,
         )
     verdict = assessor.assess(pr, diff)
-    return Decision(verdict.tier, verdict.reasons, files)
+    path = DecidingPath.FAIL_CLOSED if verdict.fail_closed else DecidingPath.ASSESSOR
+    return Decision(verdict.tier, verdict.reasons, files, path, verdict)
 
 
 def render_why(decision: Decision, image_tag: str) -> str:
@@ -260,6 +284,24 @@ def render_why(decision: Decision, image_tag: str) -> str:
     lines += [f"| `{f.path}` | {f.rule} |" for f in decision.files]
     lines += ["", f"Image: `{image_tag}`"]
     return "\n".join(lines)
+
+
+def decision_record(
+    decision: Decision, image_tag: str, classified_sha: str
+) -> DecisionRecord:
+    """The facts behind `decision`, as the Forge records them beside the why-comment."""
+    judged = decision.assessment
+    return DecisionRecord(
+        tier=decision.tier,
+        path=decision.path,
+        classified_sha=classified_sha,
+        playbook_sha=judged.playbook_sha if judged else None,
+        model=judged.model if judged else None,
+        image_tag=image_tag,
+        verdict=judged.verdict if judged else None,
+        attempts=judged.attempts if judged else None,
+        timed_out=judged.timed_out if judged else False,
+    )
 
 
 def load_repo_config(forge: Forge, repo: str) -> RepoConfig:
@@ -305,4 +347,5 @@ def run_bar(
     forge.set_tier(pr, decision.tier, render_why(decision, image))
     # The Merge lane re-stamps this Tier onto a later head only if the diff is unchanged.
     forge.record_classification(pr, diff.head_sha, diff.digest)
+    forge.record_decision(pr, decision_record(decision, image, diff.head_sha))
     return decision

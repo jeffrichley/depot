@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from typing import Any
 
-from depot.forge.base import PullRequestRef
+from depot.forge.base import PauseEvent, PullRequestRef
 from depot.forge.github_http import Call, paged
 from depot.forge.github_reverts import COMMENT_MARK, LABEL_NEEDS_JEFF, GitHubReverts
 
@@ -83,6 +83,24 @@ class GitHubPause:
         for issue in self._issues(repo, "all"):
             named |= self._struck_numbers(repo, issue)
         return [pr for pr in struck if pr.number not in named]
+
+    def pause_events(self, repo: str, since: datetime) -> list[PauseEvent]:
+        """Pause issues updated since `since` (opened, struck or closed), oldest first."""
+        events: list[PauseEvent] = []
+        for issue in self._issues(repo, "all"):
+            if datetime.fromisoformat(issue["updated_at"]) < since:
+                continue
+            closed = issue.get("closed_at")
+            events.append(
+                PauseEvent(
+                    repo=repo,
+                    url=str(issue["html_url"]),
+                    opened_at=datetime.fromisoformat(issue["created_at"]),
+                    closed_at=datetime.fromisoformat(closed) if closed else None,
+                    strike_prs=tuple(sorted(self._struck_numbers(repo, issue))),
+                )
+            )
+        return sorted(events, key=lambda e: (e.opened_at, e.url))
 
     def record_strike(self, repo: str, pr: PullRequestRef, why: str) -> str:
         """Open the Pause issue, or comment on the open one; once per PR."""

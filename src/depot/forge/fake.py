@@ -11,6 +11,7 @@ from depot.forge.base import (
     BranchConflictError,
     Claim,
     Classification,
+    DecisionRecord,
     DetectedRevert,
     Escalation,
     EscalationKind,
@@ -21,6 +22,8 @@ from depot.forge.base import (
     HeadMovedError,
     LanePR,
     NotMergeableError,
+    PauseEvent,
+    PullHistory,
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
@@ -28,6 +31,7 @@ from depot.forge.base import (
     RunningTicket,
     Scope,
     Sibling,
+    Strike,
     Ticket,
     TicketContext,
     TicketDetail,
@@ -74,6 +78,13 @@ class _Merged:
     reverted: bool = False  # the Revert mark: Depot's or Jeff's
     incident: bool = False
     mark_comments: int = 0
+    # What an export reads (ticket #48)
+    ticket: int = 0
+    created_at: datetime | None = None
+    merged_by: str = "jeffrichley"
+    marked_at: datetime | None = None  # when the Revert mark went on
+    detected: bool = False  # Depot found the revert and marked it itself
+    incident_at: datetime | None = None
 
 
 @dataclass
@@ -84,6 +95,8 @@ class _Pause:
     repo: str
     is_open: bool = True
     strikes: list[PullRequestRef] = field(default_factory=list)
+    opened_at: datetime | None = None
+    closed_at: datetime | None = None
 
 
 class FakeForge:
@@ -138,6 +151,12 @@ class FakeForge:
 
         # Pause tripwire (ticket #38)
         self._pauses: list[_Pause] = []
+
+        # depot export (ticket #48)
+        self._decisions: dict[PullRequestRef, DecisionRecord] = {}
+        self._pr_created: dict[int, datetime] = {}
+        self._pr_merged_at: dict[int, datetime] = {}
+        self._closed_unmerged_prs: list[PullRequest] = []
 
         self._pulls: dict[PullRequestRef, _PullRequest] = {}
         self._tickets: dict[str, list[Ticket]] = {}
@@ -226,6 +245,7 @@ class FakeForge:
             branch=branch,
         )
         self._prs.append(pr)
+        self._pr_created[pr.number] = self._clock()
         return pr
 
     def lose_next_claim(self, repo: str, number: int) -> None:
@@ -286,6 +306,7 @@ class FakeForge:
     def close_unmerged(self, pr: PullRequest) -> None:
         """Jeff closes a Depot PR without merging it."""
         self._prs.remove(pr)
+        self._closed_unmerged_prs.append(pr)
         ticket = self._ticket_of_branch(pr.branch)
         if ticket is not None:
             self._closed_unmerged.add((pr.repo, ticket))
@@ -320,6 +341,7 @@ class FakeForge:
             branch=branch,
         )
         self._prs.append(pr)
+        self._pr_created[pr.number] = self._clock()
         self._pr_titles[pr.number] = title
         self._pr_bodies[pr.number] = body
         self._pr_escalated.add(pr.number)
@@ -580,6 +602,7 @@ class FakeForge:
         if pull.merged or pull.ci is not True or pull.behind:
             raise NotMergeableError(f"{pr.repo}#{pr.number} is not mergeable yet")
         pull.merged = True
+        self._pr_merged_at[pr.number] = self._clock()
 
     # --- Assessor (ticket #30) ---
 
@@ -733,6 +756,7 @@ class FakeForge:
         for pause in self._pauses:
             if self._issue_url(pause.number) == url:
                 pause.is_open = False
+                pause.closed_at = self._clock()
 
     def remove_needs_jeff(self, repo: str, number: int) -> None:
         """Jeff removes `depot:needs-jeff` from a Ticket: it is back in line."""
@@ -751,6 +775,9 @@ class FakeForge:
         resolved: bool = False,
         commits_after_escalation: bool = False,
         conflicts: int | None = None,
+        ticket: int | None = None,
+        merged_by: str = "jeffrichley",
+        created_at: datetime | None = None,
     ) -> PullRequestRef:
         """Put a merged PR on `repo`; `depot=False` is one Depot did not open.
 
@@ -766,6 +793,9 @@ class FakeForge:
             resolved,
             commits_after_escalation,
             int(resolved) if conflicts is None else conflicts,
+            ticket=number if ticket is None else ticket,
+            created_at=created_at,
+            merged_by=merged_by,
         )
         return ref
 
@@ -779,10 +809,12 @@ class FakeForge:
     def mark_reverted_by_hand(self, pr: PullRequestRef) -> None:
         """Jeff puts the Revert label on `pr`, for a fix-forward Depot cannot see."""
         self._merged[pr].reverted = True
+        self._merged[pr].marked_at = self._clock()
 
     def mark_incident(self, pr: PullRequestRef) -> None:
         """Jeff marks `pr` an Incident, on the PR or on an issue linking it."""
         self._merged[pr].incident = True
+        self._merged[pr].incident_at = self._clock()
 
     def is_marked_reverted(self, pr: PullRequestRef) -> bool:
         """True when `pr` carries the Revert mark."""
@@ -813,6 +845,8 @@ class FakeForge:
         if not merged.reverted:
             merged.revert_url = revert_url
             merged.reverted = True
+            merged.detected = True
+            merged.marked_at = self._clock()
             merged.mark_comments += 1
 
     def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
@@ -955,7 +989,7 @@ class FakeForge:
         pause = self._open_pause(repo)
         if pause is None:
             self._issue_count += 1
-            pause = _Pause(self._issue_count, repo)
+            pause = _Pause(self._issue_count, repo, opened_at=self._clock())
             self._pauses.append(pause)
         if pr not in pause.strikes:
             pause.strikes.append(pr)
@@ -971,3 +1005,144 @@ class FakeForge:
         """The PRs named on `repo`'s open Pause issue, in order."""
         pause = self._open_pause(repo)
         return list(pause.strikes) if pause else []
+
+    # --- depot export (ticket #48) ---
+
+    def record_decision(self, pr: PullRequestRef, record: DecisionRecord) -> None:
+        """Hold the decision for `pr`, replacing an earlier one."""
+        if pr.number not in self._whys and pr not in self._merged:
+            raise ForgeError(f"{pr.repo}#{pr.number} has no why-comment")
+        self._decisions[pr] = record
+
+    def read_decision(self, pr: PullRequestRef) -> DecisionRecord | None:
+        """The decision last recorded on `pr`."""
+        return self._decisions.get(pr)
+
+    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
+        """Depot PRs of `repo` touched since `since`, by number."""
+        self._require_installed(repo)
+        found = [
+            h
+            for h in (*self._merged_history(repo), *self._opened_history(repo))
+            if h.updated_at >= since
+        ]
+        return sorted(found, key=lambda h: h.number)
+
+    def _merged_history(self, repo: str) -> list[PullHistory]:
+        found: list[PullHistory] = []
+        for ref, m in self._merged.items():
+            if ref.repo != repo or not m.depot:
+                continue
+            created = m.created_at or m.merged_at
+            touched = [created, m.merged_at, m.marked_at, m.incident_at]
+            strikes: list[Strike] = []
+            if m.reverted:
+                strikes.append(
+                    Strike(
+                        kind="revert",
+                        source_url=m.revert_url,
+                        struck_at=m.marked_at,
+                        detected=m.detected,
+                    )
+                )
+            if m.incident:
+                strikes.append(
+                    Strike(
+                        kind="incident",
+                        source_url=None,
+                        struck_at=m.incident_at,
+                        detected=False,
+                    )
+                )
+            decision = self._decisions.get(ref)
+            is_t2 = m.tier is Tier.T2
+            found.append(
+                PullHistory(
+                    repo=repo,
+                    number=ref.number,
+                    ticket=m.ticket,
+                    branch=f"depot/{m.ticket}-fake{ref.number}",
+                    run_id=f"fake{ref.number}",
+                    created_at=created,
+                    updated_at=max(t for t in touched if t is not None),
+                    merged_at=m.merged_at,
+                    merged_by=m.merged_by,
+                    closed_unmerged=False,
+                    tier=m.tier,
+                    tier_marked=True,
+                    decision=decision,
+                    classified_sha=decision.classified_sha if decision else None,
+                    strikes=tuple(strikes),
+                    escalated_at=created if is_t2 else None,
+                    commits_after_escalation=(
+                        int(m.commits_after_escalation) if is_t2 else None
+                    ),
+                    over_escalation=is_t2 and not m.commits_after_escalation,
+                    resolver_runs=m.conflicts,
+                    resolved=m.resolved,
+                )
+            )
+        return found
+
+    def _opened_history(self, repo: str) -> list[PullHistory]:
+        found: list[PullHistory] = []
+        every = [(pr, True) for pr in self._prs] + [
+            (pr, False) for pr in self._closed_unmerged_prs
+        ]
+        for pr, is_open in every:
+            ref = PullRequestRef(repo=repo, number=pr.number)
+            if pr.repo != repo or not pr.branch.startswith("depot/"):
+                continue
+            created = self._pr_created[pr.number]
+            merged_at = self._pr_merged_at.get(pr.number)
+            tier = self._tiers.get(pr.number, Tier.T2)
+            decision = self._decisions.get(ref)
+            ticket = self._ticket_of_branch(pr.branch)
+            found.append(
+                PullHistory(
+                    repo=repo,
+                    number=pr.number,
+                    ticket=ticket,
+                    branch=pr.branch,
+                    run_id=pr.branch.partition("-")[2] or None,
+                    created_at=created,
+                    updated_at=merged_at or created,
+                    merged_at=merged_at,
+                    merged_by="depot[bot]" if merged_at else None,
+                    closed_unmerged=not is_open,
+                    tier=tier,
+                    tier_marked=pr.number in self._tiers,
+                    decision=decision,
+                    classified_sha=(
+                        decision.classified_sha
+                        if decision
+                        else (
+                            self._classified[pr.number][0]
+                            if pr.number in self._classified
+                            else None
+                        )
+                    ),
+                    escalated_at=created if tier is Tier.T2 else None,
+                    commits_after_escalation=0 if tier is Tier.T2 else None,
+                    over_escalation=bool(merged_at and tier is Tier.T2),
+                    resolver_runs=len(self._resolves.get(pr.number, [])),
+                    resolved=pr.number in self._resolved,
+                )
+            )
+        return found
+
+    def pause_events(self, repo: str, since: datetime) -> list[PauseEvent]:
+        """Pauses of `repo` opened or closed since `since`, oldest first."""
+        self._require_installed(repo)
+        return [
+            PauseEvent(
+                repo=repo,
+                url=self._issue_url(p.number),
+                opened_at=p.opened_at or self._clock(),
+                closed_at=p.closed_at,
+                strike_prs=tuple(sorted(pr.number for pr in p.strikes)),
+            )
+            for p in self._pauses
+            if p.repo == repo
+            and max(t for t in (p.opened_at, p.closed_at) if t is not None) >= since
+        ]

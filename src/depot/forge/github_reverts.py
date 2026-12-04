@@ -47,7 +47,8 @@ _ISSUE_REF = re.compile(
 )
 
 
-def _labels(data: dict[str, Any]) -> set[str]:
+def labels_of(data: dict[str, Any]) -> set[str]:
+    """The names of the labels on a PR or issue."""
     return {label["name"] for label in data.get("labels", [])}
 
 
@@ -57,7 +58,7 @@ def _is_merged_depot_pr(data: dict[str, Any]) -> bool:
     )
 
 
-def _tier(labels: set[str]) -> Tier:
+def tier_of(labels: set[str]) -> Tier:
     """The Tier label a PR carries; a PR with none fails closed as T2."""
     return next((t for t in Tier if f"depot:{t.value}" in labels), Tier.T2)
 
@@ -103,7 +104,7 @@ class GitHubReverts:
                 found[ref.number] = DetectedRevert(
                     original=ref,
                     revert_url=url,
-                    marked=LABEL_REVERTED in _labels(original),
+                    marked=LABEL_REVERTED in labels_of(original),
                 )
         return list(found.values())
 
@@ -202,8 +203,8 @@ class GitHubReverts:
                 or datetime.fromisoformat(pull["merged_at"]) < since
             ):
                 continue
-            labels = _labels(pull)
-            tier = _tier(labels)
+            labels = labels_of(pull)
+            tier = tier_of(labels)
             reverted = LABEL_REVERTED in labels
             incident = LABEL_INCIDENT in labels or pull["number"] in linked
             side = "resolved" if LABEL_RESOLVED in labels else "clean"
@@ -233,8 +234,8 @@ class GitHubReverts:
                 or datetime.fromisoformat(pull["merged_at"]) < since
             ):
                 continue
-            labels = _labels(pull)
-            if _tier(labels) is Tier.T2:
+            labels = labels_of(pull)
+            if tier_of(labels) is Tier.T2:
                 continue
             if (
                 LABEL_REVERTED in labels
@@ -246,7 +247,11 @@ class GitHubReverts:
 
     def _incident_links(self, repo: str) -> set[int]:
         """PR numbers named by an issue that carries `depot:incident`."""
-        numbers: set[int] = set()
+        return set(self.incident_issues(repo))
+
+    def incident_issues(self, repo: str) -> dict[int, dict[str, Any]]:
+        """Each PR number named by an issue carrying `depot:incident`, with that issue."""
+        named: dict[int, dict[str, Any]] = {}
         issues = self._paged(
             repo,
             f"/issues?labels={quote(LABEL_INCIDENT, safe='')}&state=all",
@@ -258,8 +263,8 @@ class GitHubReverts:
             text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}"
             for bare_repo, bare_n, url_repo, url_n in _ISSUE_REF.findall(text):
                 if (bare_repo or url_repo or repo) == repo:
-                    numbers.add(int(bare_n or url_n))
-        return numbers
+                    named.setdefault(int(bare_n or url_n), issue)
+        return named
 
     def _conflicts(self, repo: str, number: int) -> int:
         """The Resolver runs started on the PR, one per update-branch conflict."""

@@ -10,7 +10,7 @@ import hashlib
 from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -355,6 +355,106 @@ class Sibling(BaseModel):
     title: str
 
 
+# --- depot export (ticket #48): what the Bar decided and what became of each PR --------
+
+
+class DecidingPath(StrEnum):
+    """Which rule settled a PR's Tier; with stacked rules, the first that fired."""
+
+    PAUSE = "pause"
+    AUTO_MERGE_OFF = "auto_merge_off"
+    EDITED_TICKET = "edited_ticket"
+    NO_FILES = "no_files"
+    PROTECTED_PATH = "protected_path"
+    SUPPRESSION = "suppression"
+    T0_RULE = "t0_rule"
+    ASSESSOR = "assessor"  # the Assessor's verdict decided, T1 or T2
+    FAIL_CLOSED = "fail_closed"  # no usable verdict: T2
+
+
+class VerdictRecord(BaseModel):
+    """The Assessor's verdict as facts: its enums and how many findings per severity."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ticket_match: str
+    scope_creep: str
+    test_integrity: str
+    test_adequacy: str
+    risk_flags: tuple[str, ...]
+    complexity: str
+    blocker_findings: int
+    major_findings: int
+    minor_findings: int
+    escalate: bool
+
+
+class DecisionRecord(BaseModel):
+    """What the Bar decided for one PR and on what: the facts a why-comment only prints."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    path: DecidingPath
+    classified_sha: str
+    playbook_sha: str | None = None  # only when the Assessor judged
+    model: str | None = None
+    image_tag: str | None = None
+    verdict: VerdictRecord | None = None  # None when no rule needed the Assessor
+    attempts: int | None = None  # Assessor tries used: 2 means the retry ran
+    timed_out: bool = False
+
+
+class Strike(BaseModel):
+    """A Revert or Incident on a merged Depot PR."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["revert", "incident"]
+    source_url: str | None  # the revert, or the issue naming it; None if not on GitHub
+    struck_at: datetime | None  # when Depot or Jeff marked it, not when it was undone
+    detected: bool  # Depot found the revert itself; False: Jeff marked it by hand
+
+
+class PullHistory(BaseModel):
+    """One Depot PR over its life: identity, how it was classified, what became of it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    number: int
+    ticket: int | None
+    branch: str
+    run_id: str | None
+    created_at: datetime
+    updated_at: datetime
+    merged_at: datetime | None
+    merged_by: str | None
+    closed_unmerged: bool
+    tier: Tier  # as Depot counts it: a PR with no Tier mark is T2
+    tier_marked: bool
+    decision: DecisionRecord | None  # None: classified before decisions were recorded
+    classified_sha: str | None  # also known for PRs that predate decisions
+    strikes: tuple[Strike, ...] = ()
+    escalated_at: datetime | None = None  # the last Escalation of the PR
+    commits_after_escalation: int | None = None  # None: never escalated and not T2
+    over_escalation: bool = False
+    resolver_runs: int = 0
+    resolved: bool = False
+
+
+class PauseEvent(BaseModel):
+    """One Pause of a repo: when it opened, which PRs struck, when Jeff cleared it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    url: str
+    opened_at: datetime
+    closed_at: datetime | None
+    strike_prs: tuple[int, ...]
+
+
 class Forge(Protocol):
     """Everything Depot asks of a code forge."""
 
@@ -657,4 +757,32 @@ class Forge(Protocol):
         open comments on it rather than opening another; recording `pr` twice leaves
         one record, so the strike is never unrecorded; the issue is an Escalation.
         """
+        ...
+
+    # --- depot export (ticket #48) ---
+
+    def record_decision(self, pr: PullRequestRef, record: DecisionRecord) -> None:
+        """Say what the Bar decided for `pr`, so `read_decision` and exports can read it.
+
+        Postconditions: a second record replaces the first, never adds one, and a later
+        `set_tier` leaves it (it names the Bar's decision, not the current Tier).
+
+        Raises:
+            ForgeError: `pr` has no why-comment to carry it.
+        """
+        ...
+
+    def read_decision(self, pr: PullRequestRef) -> DecisionRecord | None:
+        """The decision last recorded on `pr`, or None if it has none."""
+        ...
+
+    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
+        """Every Depot PR of `repo` created, merged, closed or changed since `since`.
+
+        Ordered by PR number. Facts GitHub cannot give are None, never guessed.
+        """
+        ...
+
+    def pause_events(self, repo: str, since: datetime) -> list[PauseEvent]:
+        """Pauses of `repo` opened, struck or closed since `since`, oldest first."""
         ...

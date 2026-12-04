@@ -24,6 +24,7 @@ from depot.forge.base import (
     Scope,
     TicketContext,
     Tier,
+    VerdictRecord,
 )
 from depot.runner.base import AssessReport, AssessRequest, Runner, RunnerError
 from depot.verdict import Verdict, blockers
@@ -77,8 +78,16 @@ def build_prompt(
     )
 
 
-def _t2(*reasons: str) -> Assessment:
-    return Assessment(Tier.T2, tuple(f"the Assessor: {r}" for r in reasons))
+def _t2(
+    *reasons: str, attempts: int | None = None, timed_out: bool = False
+) -> Assessment:
+    return Assessment(
+        Tier.T2,
+        tuple(f"the Assessor: {r}" for r in reasons),
+        attempts=attempts,
+        timed_out=timed_out,
+        fail_closed=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -114,14 +123,14 @@ class RunnerAssessor:
         except ForgeError as error:
             return _t2(f"its input could not be read: {error}")
         problem = "no verdict"
-        for _ in range(ATTEMPTS):
+        for attempt in range(1, ATTEMPTS + 1):
             try:
                 report = self.runner.assess(request)
             except RunnerError as error:
                 return _t2(f"it could not run: {error}")
             result = report.result
             if isinstance(result, RunFailed) and isinstance(result.failure, TimedOut):
-                return _t2("the run timed out")
+                return _t2("the run timed out", attempts=attempt, timed_out=True)
             if not isinstance(result, RunSucceeded):
                 problem = f"the run did not succeed ({type(result).__name__})"
             elif result.series is not None and result.series.commits > 0:
@@ -129,10 +138,12 @@ class RunnerAssessor:
             elif result.outcome.head_sha != diff.head_sha:
                 problem = "the verdict is for another head commit"
             else:
-                return self._judge(result.outcome, diff.head_sha, report)
-        return _t2(f"no usable verdict after a retry ({problem})")
+                return self._judge(result.outcome, diff.head_sha, report, attempt)
+        return _t2(f"no usable verdict after a retry ({problem})", attempts=ATTEMPTS)
 
-    def _judge(self, verdict: Verdict, sha: str, report: AssessReport) -> Assessment:
+    def _judge(
+        self, verdict: Verdict, sha: str, report: AssessReport, attempts: int
+    ) -> Assessment:
         failed = blockers(verdict, sha)
         tier = Tier.T2 if failed else Tier.T1
         reasons = [f"Assessor verdict: {verdict.summary}"]
@@ -144,7 +155,34 @@ class RunnerAssessor:
             for f in verdict.findings[:FINDING_LIMIT]
             if f.severity == "minor"
         ]
-        reasons.append(
-            f"Playbook `{playbook_sha(self.playbook)}`, model `{report.model or self.host.assessor_model}`"
+        sha_of_playbook = playbook_sha(self.playbook)
+        model = report.model or self.host.assessor_model
+        reasons.append(f"Playbook `{sha_of_playbook}`, model `{model}`")
+        return Assessment(
+            tier,
+            tuple(reasons),
+            verdict=_record(verdict),
+            playbook_sha=sha_of_playbook,
+            model=model,
+            attempts=attempts,
         )
-        return Assessment(tier, tuple(reasons))
+
+
+def _record(verdict: Verdict) -> VerdictRecord:
+    """The verdict's enums and finding counts, without the prose."""
+
+    def count(severity: str) -> int:
+        return sum(1 for f in verdict.findings if f.severity == severity)
+
+    return VerdictRecord(
+        ticket_match=verdict.ticket_match,
+        scope_creep=verdict.scope_creep,
+        test_integrity=verdict.test_integrity,
+        test_adequacy=verdict.test_adequacy,
+        risk_flags=tuple(verdict.risk_flags),
+        complexity=verdict.complexity,
+        blocker_findings=count("blocker"),
+        major_findings=count("major"),
+        minor_findings=count("minor"),
+        escalate=verdict.escalate,
+    )
