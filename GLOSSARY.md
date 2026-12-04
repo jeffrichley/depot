@@ -40,6 +40,10 @@ _Avoid_: reviewer (for this role), triage agent, router
 Jeff's rules the **Assessor** follows to decide T1 or T2.
 _Avoid_: prompt, policy
 
+**Merge lane**:
+The per-repo queue through which pull requests that will auto-merge are merged one at a time, with conflicts resolved on the way.
+_Avoid_: merge queue (GitHub's feature), merger
+
 **Escalation**:
 Routing a **Ticket** or a pull request to Jeff: the `depot:needs-jeff` label plus a notification.
 _Avoid_: handoff, flagging
