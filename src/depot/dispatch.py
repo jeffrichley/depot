@@ -171,7 +171,10 @@ def _guard(
         raise RunRefusedError(f"{repo}#{number} is already {ticket.state.value}")
     if (pr := forge.find_open_pr(repo, number)) is not None:
         raise RunRefusedError(f"{repo}#{number} already has an open PR: {pr.url}")
-    if not force and forge.count_running(host.repos) >= host.max_concurrency:
+    if (
+        not force
+        and sum(forge.count_running(r) for r in host.repos) >= host.max_concurrency
+    ):
         raise RunRefusedError(
             f"all {host.max_concurrency} slots are running Tickets (use --force)"
         )

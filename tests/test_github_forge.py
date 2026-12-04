@@ -16,7 +16,15 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from depot.config import Credentials
-from depot.forge.base import AppNotInstalledError, Scope
+from depot.forge.base import (
+    AppNotInstalledError,
+    BranchConflictError,
+    ForgeError,
+    GateStatus,
+    HeadMovedError,
+    PullRequestRef,
+    Scope,
+)
 from depot.forge.github import GitHubForge
 
 REPO = "jeffrichley/proving"
@@ -47,9 +55,42 @@ class FakeGitHub:
             "bypass_actors": [],
         }
         self.depot_toml: str | None = "auto_merge = true\n"
+        self.pull: dict[str, Any] = {
+            "number": 5,
+            "node_id": "PR_node",
+            "merged": False,
+            "head": {"sha": "h1"},
+            "base": {"ref": "main"},
+            "mergeable_state": "blocked",
+        }
+        self.check_runs: list[dict[str, Any]] = []
+        self.update_response = httpx.Response(202, json={})
+        self.update_heads: list[str] = []  # heads the PR shows after each update poll
+        self.graphql_errors: list[dict[str, Any]] = []
+        self.graphql_bodies: list[dict[str, Any]] = []
+        self.merge_response = httpx.Response(200, json={"merged": True})
+        self.merge_bodies: list[dict[str, Any]] = []
+        self.update_bodies: list[dict[str, Any]] = []
+
+        self.graphql_data: dict[str, Any] = {}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path == "/graphql" and b"enablePullRequestAutoMerge" in request.content:
+            self.graphql_bodies.append(json.loads(request.content))
+            return httpx.Response(200, json={"errors": self.graphql_errors})
+        if path == f"/repos/{REPO}/pulls/5":
+            if self.update_heads and self.update_bodies:
+                self.pull["head"] = {"sha": self.update_heads.pop(0)}
+            return httpx.Response(200, json=self.pull)
+        if path == f"/repos/{REPO}/pulls/5/update-branch":
+            self.update_bodies.append(json.loads(request.content))
+            return self.update_response
+        if path == f"/repos/{REPO}/pulls/5/merge":
+            self.merge_bodies.append(json.loads(request.content))
+            return self.merge_response
+        if path.startswith(f"/repos/{REPO}/commits/") and path.endswith("/check-runs"):
+            return httpx.Response(200, json={"check_runs": self.check_runs})
         if path.endswith("/installation"):
             repo = path.removeprefix("/repos/").removesuffix("/installation")
             if repo in self.installed:
@@ -67,6 +108,8 @@ class FakeGitHub:
                     "repositories": [{"name": n} for n in body["repositories"]],
                 },
             )
+        if path == "/graphql":
+            return httpx.Response(200, json={"data": self.graphql_data})
         if path.endswith("/contents/depot.toml"):
             if self.depot_toml is None:
                 return httpx.Response(404, json={"message": "Not Found"})
@@ -104,7 +147,7 @@ def forge(github: FakeGitHub, now: Now, credentials: Credentials) -> GitHubForge
         base_url="https://api.github.com",
         transport=httpx.MockTransport(github.handle),
     )
-    return GitHubForge(credentials, now, client)
+    return GitHubForge(credentials, now, client, sleep=lambda _: None)
 
 
 def sound_rule(**overrides: Any) -> dict[str, Any]:
@@ -203,6 +246,18 @@ def test_a_sound_gate_has_no_problems(forge: GitHubForge, github: FakeGitHub) ->
             "pin its source",
         ),
         ([sound_rule(required_status_checks=[])], {}, "lists no checks"),
+        (
+            [
+                sound_rule(
+                    required_status_checks=[
+                        {"context": "a", "integration_id": 15368},
+                        {"context": "b", "integration_id": 15368},
+                    ]
+                )
+            ],
+            {},
+            "one always-running",
+        ),
         ([sound_rule()], {"enforcement": "evaluate"}, "not active"),
         (
             [sound_rule()],
@@ -210,7 +265,15 @@ def test_a_sound_gate_has_no_problems(forge: GitHubForge, github: FakeGitHub) ->
             "bypass",
         ),
     ],
-    ids=["no-rule", "not-strict", "unpinned", "no-checks", "inactive", "bypass"],
+    ids=[
+        "no-rule",
+        "not-strict",
+        "unpinned",
+        "no-checks",
+        "two-checks",
+        "inactive",
+        "bypass",
+    ],
 )
 def test_each_unsound_gate_config_is_named(
     forge: GitHubForge,
@@ -226,3 +289,306 @@ def test_each_unsound_gate_config_is_named(
     report = forge.verify_gate_config(REPO)
 
     assert any(fragment in problem for problem in report.problems)
+
+
+PR = PullRequestRef(repo=REPO, number=5)
+
+
+def run(
+    name: str = "ci",
+    conclusion: str | None = "success",
+    app: int = 15368,
+) -> dict[str, Any]:
+    status = "completed" if conclusion else "in_progress"
+    return {
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "app": {"id": app},
+    }
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        ([run()], GateStatus.PASSING),
+        ([run(conclusion="failure")], GateStatus.FAILING),
+        ([run(conclusion="skipped")], GateStatus.FAILING),
+        ([run(conclusion="neutral")], GateStatus.FAILING),
+        ([run(conclusion=None)], GateStatus.PENDING),
+        ([], GateStatus.PENDING),
+        ([run(name="other")], GateStatus.PENDING),
+        ([run(app=999)], GateStatus.PENDING),
+    ],
+    ids=[
+        "green",
+        "red",
+        "skipped",
+        "neutral",
+        "running",
+        "no-run",
+        "wrong-name",
+        "spoofed-app",
+    ],
+)
+def test_gate_status_reads_the_required_check_on_the_exact_head(
+    forge: GitHubForge,
+    github: FakeGitHub,
+    runs: list[dict[str, Any]],
+    expected: GateStatus,
+) -> None:
+    """Only a completed success of the pinned app's check passes; skipped does not."""
+    github.rules = [sound_rule()]
+    github.check_runs = runs
+
+    assert forge.gate_status(PR, "h1") == expected
+
+
+def test_gate_status_is_behind_when_the_base_moved_even_with_green_checks(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A strict-blocked stale PR is BEHIND, never PASSING."""
+    github.rules = [sound_rule()]
+    github.check_runs = [run()]
+    github.pull["mergeable_state"] = "behind"
+
+    assert forge.gate_status(PR, "h1") == GateStatus.BEHIND
+
+
+def test_gate_status_is_head_moved_for_another_sha_and_merged_once_merged(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """The status is about one commit: another SHA is HEAD_MOVED."""
+    github.rules = [sound_rule()]
+    github.check_runs = [run()]
+
+    assert forge.gate_status(PR, "old") == GateStatus.HEAD_MOVED
+
+    github.pull["merged"] = True
+    assert forge.gate_status(PR, "h1") == GateStatus.MERGED
+
+
+def test_gate_status_refuses_to_judge_a_repo_with_no_required_checks(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """With nothing required there is no Gate to be green against."""
+    github.rules = []
+
+    with pytest.raises(ForgeError):
+        forge.gate_status(PR, "h1")
+
+
+def test_arm_merge_sends_the_expected_head_oid(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """The mutation carries the classified SHA as `expectedHeadOid`."""
+    forge.arm_merge(PR, "h1")
+
+    (body,) = github.graphql_bodies
+    assert "expectedHeadOid: $sha" in body["query"]
+    assert body["variables"] == {"id": "PR_node", "sha": "h1"}
+    assert github.merge_bodies == []
+
+
+def test_arm_merge_refuses_a_head_that_is_not_the_one_given(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A moved head fails the verb before anything is armed."""
+    with pytest.raises(HeadMovedError):
+        forge.arm_merge(PR, "old")
+
+    assert github.graphql_bodies == []
+
+
+def test_arm_merge_merges_that_sha_directly_when_nothing_blocks_the_pr(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A PR in clean status cannot be armed; it is merged pinned to the SHA."""
+    github.graphql_errors = [{"message": "Pull request is in clean status"}]
+
+    forge.arm_merge(PR, "h1")
+
+    assert github.merge_bodies == [{"sha": "h1", "merge_method": "squash"}]
+
+
+def test_a_direct_merge_that_finds_the_head_moved_fails(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """GitHub's 409 on the pinned merge is a moved head."""
+    github.graphql_errors = [{"message": "Pull request is in clean status"}]
+    github.merge_response = httpx.Response(409, json={"message": "Head changed"})
+
+    with pytest.raises(HeadMovedError):
+        forge.arm_merge(PR, "h1")
+
+
+def test_arm_merge_fails_on_any_other_refusal(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """An unexplained GraphQL error never reads as armed."""
+    github.graphql_errors = [{"message": "Auto merge is not allowed"}]
+
+    with pytest.raises(ForgeError):
+        forge.arm_merge(PR, "h1")
+
+
+def test_update_branch_waits_for_the_new_head_and_returns_it(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """The update is asynchronous: the verb polls until the head changes."""
+    github.update_heads = ["h1", "h1", "h2"]
+
+    assert forge.update_branch(PR) == "h2"
+    assert github.update_bodies == [{"expected_head_sha": "h1"}]
+
+
+def test_update_branch_reports_a_conflict_apart_from_a_moved_head(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A 422 about merge conflicts is BranchConflictError; any other is a moved head."""
+    github.update_response = httpx.Response(
+        422, json={"message": "merge conflict between base and head"}
+    )
+    with pytest.raises(BranchConflictError):
+        forge.update_branch(PR)
+
+    github.update_response = httpx.Response(
+        422, json={"message": "expected head sha didn't match"}
+    )
+    with pytest.raises(HeadMovedError):
+        forge.update_branch(PR)
+
+
+def label_nodes(*names: str) -> dict[str, Any]:
+    return {"nodes": [{"name": n} for n in names]}
+
+
+def issue(number: int, **overrides: Any) -> dict[str, Any]:
+    node: dict[str, Any] = {
+        "number": number,
+        "title": f"Ticket {number}",
+        "body": "Build it.",
+        "createdAt": "2026-12-01T00:00:00Z",
+        "labels": label_nodes("ready-for-agent"),
+        "subIssues": {"totalCount": 0},
+        "blockedBy": {"nodes": []},
+        "blocking": {"nodes": []},
+        "parent": None,
+    }
+    node.update(overrides)
+    return node
+
+
+def test_list_tickets_hides_depot_labels_behind_the_claimed_fact(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A `depot:` label means claimed and never appears among the Ticket's labels."""
+    github.graphql_data = {
+        "repository": {
+            "issues": {
+                "nodes": [
+                    issue(1, labels=label_nodes("ready-for-agent", "bug", "docs")),
+                    issue(2, labels=label_nodes("ready-for-agent", "depot:running")),
+                ]
+            }
+        }
+    }
+
+    tickets = {t.number: t for t in forge.list_tickets(REPO)}
+
+    assert tickets[1].is_bug
+    assert tickets[1].labels == ("ready-for-agent", "bug", "docs")
+    assert not tickets[1].claimed
+    assert tickets[2].claimed
+    assert tickets[2].labels == ("ready-for-agent",)
+
+
+def test_list_tickets_reads_blockers_by_completion(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """Only a blocker closed as completed counts as done; other closes do not."""
+    blockers = {
+        "nodes": [
+            {"number": 5, "state": "CLOSED", "stateReason": "COMPLETED"},
+            {"number": 6, "state": "CLOSED", "stateReason": "NOT_PLANNED"},
+            {"number": 7, "state": "OPEN", "stateReason": None},
+        ]
+    }
+    github.graphql_data = {
+        "repository": {"issues": {"nodes": [issue(1, blockedBy=blockers)]}}
+    }
+
+    (ticket,) = forge.list_tickets(REPO)
+
+    assert ticket.blockers_completed == (True, False, False)
+
+
+def test_list_tickets_marks_unreadable_blockers_as_none(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A Ticket whose blockers came back null is None, never an empty list."""
+    github.graphql_data = {
+        "repository": {"issues": {"nodes": [issue(1, blockedBy=None)]}}
+    }
+
+    (ticket,) = forge.list_tickets(REPO)
+
+    assert ticket.blockers_completed is None
+
+
+def test_list_tickets_reads_spec_markers_unblocks_and_parent_work(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """Sub-issues, the Problem Statement heading, open dependants and parent work."""
+    parent = {
+        "number": 9,
+        "subIssues": {
+            "nodes": [
+                {
+                    "number": 1,
+                    "state": "OPEN",
+                    "stateReason": None,
+                    "labels": label_nodes("ready-for-agent"),
+                },
+                {
+                    "number": 2,
+                    "state": "CLOSED",
+                    "stateReason": "COMPLETED",
+                    "labels": label_nodes(),
+                },
+            ]
+        },
+    }
+    dependants = {
+        "nodes": [
+            {"number": 3, "state": "OPEN", "labels": label_nodes("ready-for-agent")},
+            {"number": 4, "state": "OPEN", "labels": label_nodes("needs-info")},
+            {"number": 8, "state": "CLOSED", "labels": label_nodes("ready-for-agent")},
+        ]
+    }
+    github.graphql_data = {
+        "repository": {
+            "issues": {
+                "nodes": [
+                    issue(1, parent=parent, blocking=dependants),
+                    issue(2, subIssues={"totalCount": 2}),
+                    issue(3, body="## Problem Statement\nwhy"),
+                ]
+            }
+        }
+    }
+
+    tickets = {t.number: t for t in forge.list_tickets(REPO)}
+
+    assert tickets[1].parent_has_work
+    assert tickets[1].unblocks == 1
+    assert tickets[2].has_sub_issues
+    assert tickets[3].has_problem_statement
+    assert not tickets[3].parent_has_work
+
+
+def test_count_running_reads_the_total(forge: GitHubForge, github: FakeGitHub) -> None:
+    """The running count is the open issues Depot holds as running."""
+    github.graphql_data = {"repository": {"issues": {"totalCount": 3}}}
+
+    assert forge.count_running(REPO) == 3

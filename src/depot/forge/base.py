@@ -30,6 +30,14 @@ class AppNotInstalledError(ForgeError):
         self.repo = repo
 
 
+class HeadMovedError(ForgeError):
+    """The pull request's head is not the commit the caller meant."""
+
+
+class BranchConflictError(ForgeError):
+    """Updating a pull request's branch from its base hit a merge conflict."""
+
+
 class Scope(StrEnum):
     """What a git credential may do: `READ` is the sandbox's, `WRITE` the host's."""
 
@@ -77,7 +85,7 @@ class TicketState(StrEnum):
     NEEDS_JEFF = "needs_jeff"
 
 
-class Ticket(BaseModel):
+class TicketDetail(BaseModel):
     """A Ticket as the Forge reads it: what a claim records and a run needs."""
 
     model_config = ConfigDict(frozen=True)
@@ -117,6 +125,51 @@ class PullRequest(BaseModel):
     branch: str
 
 
+class PullRequestRef(BaseModel):
+    """One pull request: the repo (`owner/name`) and its number."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    number: int
+
+
+class GateStatus(StrEnum):
+    """Where a pull request stands against the Gate, at one head commit."""
+
+    PASSING = "passing"  # every required check green on that head, base fresh
+    PENDING = "pending"  # a required check has not finished
+    FAILING = "failing"  # a required check did not pass
+    BEHIND = "behind"  # the base moved on; strict checks refuse a merge
+    HEAD_MOVED = "head_moved"  # the head is no longer the commit asked about
+    MERGED = "merged"
+
+
+class Ticket(BaseModel):
+    """The facts about one ready Ticket that the Selector orders and filters by.
+
+    The adapter hides every encoding: `claimed` means Depot already holds a state on
+    it, `labels` are the user's own labels, and the rest are plain domain facts.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    number: int
+    title: str
+    created_at: datetime
+    is_bug: bool = False
+    labels: tuple[str, ...] = ()
+    claimed: bool = False
+    has_sub_issues: bool = False
+    has_problem_statement: bool = False
+    # One flag per native blocker: closed as completed. None: they could not be read.
+    blockers_completed: tuple[bool, ...] | None = ()
+    # The parent spec already has merged or running work.
+    parent_has_work: bool = False
+    # How many open Tickets finishing this one would unblock.
+    unblocks: int = 0
+
+
 class Forge(Protocol):
     """Everything Depot asks of a code forge."""
 
@@ -150,7 +203,7 @@ class Forge(Protocol):
 
     # --- Dispatch (ticket #27) ---
 
-    def get_ticket(self, repo: str, number: int) -> Ticket:
+    def get_ticket(self, repo: str, number: int) -> TicketDetail:
         """Read a Ticket with its state, body hash and last non-Depot comment id.
 
         Raises:
@@ -161,15 +214,11 @@ class Forge(Protocol):
     def claim_ticket(self, repo: str, number: int, claim: Claim) -> None:
         """Claim a Ticket for one attempt, then re-read to confirm it is ours.
 
-        Postcondition: on return, no other attempt holds the Ticket.
+        Postcondition: on return, no other attempt holds the TicketDetail.
 
         Raises:
-            AlreadyClaimedError: The Ticket was claimed first by someone else.
+            AlreadyClaimedError: The TicketDetail was claimed first by someone else.
         """
-        ...
-
-    def count_running(self, repos: tuple[str, ...]) -> int:
-        """How many open Tickets across `repos` are claimed and running."""
         ...
 
     def find_open_pr(self, repo: str, number: int) -> PullRequest | None:
@@ -192,4 +241,44 @@ class Forge(Protocol):
 
     def escalate_ticket(self, repo: str, number: int, reason: str) -> None:
         """Route a Ticket to Jeff with `reason`, ending the attempt on it."""
+
+    # --- Gate soundness (ticket #25) ---
+
+    def gate_status(self, pr: PullRequestRef, sha: str) -> GateStatus:
+        """Where `pr` stands against the Gate with `sha` as its head.
+
+        Only a green check run on exactly `sha`, from each required check's pinned
+        app, with a fresh base, is PASSING. A skipped or neutral required check is
+        FAILING here even though GitHub would count it as passing.
+        """
+        ...
+
+    def update_branch(self, pr: PullRequestRef) -> str:
+        """Merge the base into `pr`'s branch and return its new head SHA.
+
+        Raises:
+            BranchConflictError: the merge conflicts.
+            HeadMovedError: the head moved while the update was being made.
+        """
+        ...
+
+    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Arm auto-merge so `pr` merges only if its head is exactly `sha`.
+
+        Postcondition: no other commit is ever merged by this arming; if the head is
+        not `sha` the verb fails instead.
+
+        Raises:
+            HeadMovedError: the head is not `sha`.
+        """
+        ...
+
+    # --- Ticket facts (the Selector's inputs) ---
+
+    def list_tickets(self, repo: str) -> list[Ticket]:
+        """Every open ready Ticket in `repo`, with the facts ordering needs."""
+        ...
+
+    def count_running(self, repo: str) -> int:
+        """How many Tickets in `repo` Depot is running right now."""
         ...

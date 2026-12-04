@@ -43,13 +43,14 @@ class World:
 def fake_world(clock: Callable[[], datetime]) -> World:
     forge = FakeForge(clock)
     forge.add_repo("jeffrichley/ok", depot_toml=VALID_DEPOT_TOML)
+    forge.add_ticket("jeffrichley/ok", 1, "Ready", labels=("ready-for-agent", "docs"))
     forge.add_repo("jeffrichley/no-toml")
     forge.add_repo("jeffrichley/bad-gate", gate_problems=("strict checks are off",))
     counter = iter(range(1, 1000))
 
     def new_ticket() -> int:
         number = next(counter)
-        forge.add_ticket("jeffrichley/ok", number, title="Add a thing")
+        forge.add_issue("jeffrichley/ok", number, title="Add a thing")
         return number
 
     return World(
@@ -231,12 +232,12 @@ def test_a_new_ticket_reads_as_unclaimed_with_its_title_and_body_hash(
 def test_a_claim_makes_the_ticket_running_and_counted(world: World) -> None:
     """After claiming, the Ticket is running and counts against the slots."""
     number = ticket_of(world)
-    before = world.forge.count_running((world.repo,))
+    before = world.forge.count_running(world.repo)
 
     world.forge.claim_ticket(world.repo, number, sample_claim())
 
     assert world.forge.get_ticket(world.repo, number).state is TicketState.RUNNING
-    assert world.forge.count_running((world.repo,)) == before + 1
+    assert world.forge.count_running(world.repo) == before + 1
 
 
 def test_a_second_claim_on_the_same_ticket_is_refused(world: World) -> None:
@@ -252,12 +253,12 @@ def test_escalating_a_ticket_ends_its_attempt(world: World) -> None:
     """An escalated Ticket is needs-jeff and no longer running."""
     number = ticket_of(world)
     world.forge.claim_ticket(world.repo, number, sample_claim())
-    before = world.forge.count_running((world.repo,))
+    before = world.forge.count_running(world.repo)
 
     world.forge.escalate_ticket(world.repo, number, "the agent gave up")
 
     assert world.forge.get_ticket(world.repo, number).state is TicketState.NEEDS_JEFF
-    assert world.forge.count_running((world.repo,)) == before - 1
+    assert world.forge.count_running(world.repo) == before - 1
 
 
 def test_the_attempt_branch_carries_the_ticket_and_run_id(world: World) -> None:
@@ -279,3 +280,16 @@ def test_an_opened_pr_is_findable_and_moves_the_ticket_to_review(
 
     assert world.forge.find_open_pr(world.repo, number) == pr
     assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
+
+
+def test_listed_tickets_carry_facts_but_no_depot_state_label(world: World) -> None:
+    """Every listed Ticket has a number and title, and no `depot:` label leaks out."""
+    tickets = world.forge.list_tickets(world.repo)
+
+    assert all(t.number > 0 and t.title for t in tickets)
+    assert not any(label.startswith("depot:") for t in tickets for label in t.labels)
+
+
+def test_running_count_is_never_negative(world: World) -> None:
+    """The number of Tickets Depot is running is a count."""
+    assert world.forge.count_running(world.repo) >= 0

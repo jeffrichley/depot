@@ -7,6 +7,7 @@ ten minutes remain on it.
 
 import hashlib
 import json
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -20,12 +21,17 @@ from depot.forge.base import (
     TOKEN_MIN_REMAINING_SECONDS,
     AlreadyClaimedError,
     AppNotInstalledError,
+    BranchConflictError,
     Claim,
     ForgeError,
     GateReport,
+    GateStatus,
+    HeadMovedError,
     PullRequest,
+    PullRequestRef,
     Scope,
     Ticket,
+    TicketDetail,
     TicketState,
     Token,
 )
@@ -36,6 +42,106 @@ SANDBOX_PERMISSIONS = {"issues": "read", "contents": "read"}
 # Clock skew allowance on the App JWT's `iat`, and its lifetime (GitHub's cap is 10 min).
 JWT_BACKDATE_SECONDS = 60
 JWT_LIFETIME_SECONDS = 540
+# `update_branch` is asynchronous on GitHub: poll for the new head this many times.
+UPDATE_POLLS = 30
+UPDATE_POLL_SECONDS = 2.0
+SUCCESS = "success"
+
+ARM_MUTATION = """
+mutation($id: ID!, $sha: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {
+    pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $sha
+  }) { pullRequest { number } }
+}
+"""
+
+# Depot's own label encoding; none of it leaves this module.
+READY_LABEL = "ready-for-agent"
+STATE_LABEL_PREFIX = "depot:"
+RUNNING_LABEL = "depot:running"
+PROBLEM_STATEMENT = "## Problem Statement"
+# One page per repo: 100 open ready Tickets, and 50 blockers or dependants of each.
+PAGE = 100
+RELATED_PAGE = 50
+
+TICKETS_QUERY = """
+query($owner: String!, $name: String!, $ready: [String!], $page: Int!, $related: Int!) {
+  repository(owner: $owner, name: $name) {
+    issues(first: $page, states: OPEN, labels: $ready) {
+      nodes {
+        number title body createdAt
+        labels(first: 50) { nodes { name } }
+        subIssues(first: 1) { totalCount }
+        blockedBy(first: $related) { nodes { number state stateReason } }
+        blocking(first: $related) { nodes { number state labels(first: 50) { nodes { name } } } }
+        parent {
+          number
+          subIssues(first: $page) {
+            nodes { number state stateReason labels(first: 50) { nodes { name } } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+RUNNING_QUERY = """
+query($owner: String!, $name: String!, $running: [String!]) {
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN, labels: $running) { totalCount }
+  }
+}
+"""
+
+
+def _label_names(node: dict[str, Any]) -> list[str]:
+    return [label["name"] for label in node["labels"]["nodes"]]
+
+
+def _parent_has_work(parent: dict[str, Any] | None, number: int) -> bool:
+    """A sibling under the parent merged (closed as completed) or is in flight."""
+    if parent is None:
+        return False
+    return any(
+        sibling["number"] != number
+        and (
+            (sibling["state"] == "CLOSED" and sibling["stateReason"] == "COMPLETED")
+            or any(
+                name.startswith(STATE_LABEL_PREFIX) for name in _label_names(sibling)
+            )
+        )
+        for sibling in parent["subIssues"]["nodes"]
+    )
+
+
+def _ticket(node: dict[str, Any]) -> Ticket:
+    names = _label_names(node)
+    blocked_by = node["blockedBy"]
+    return Ticket(
+        number=node["number"],
+        title=node["title"],
+        created_at=datetime.fromisoformat(node["createdAt"]),
+        is_bug="bug" in names,
+        labels=tuple(n for n in names if not n.startswith(STATE_LABEL_PREFIX)),
+        claimed=any(n.startswith(STATE_LABEL_PREFIX) for n in names),
+        has_sub_issues=node["subIssues"]["totalCount"] > 0,
+        has_problem_statement=PROBLEM_STATEMENT in (node["body"] or ""),
+        blockers_completed=(
+            None
+            if blocked_by is None
+            else tuple(
+                b["state"] == "CLOSED" and b["stateReason"] == "COMPLETED"
+                for b in blocked_by["nodes"]
+            )
+        ),
+        parent_has_work=_parent_has_work(node["parent"], node["number"]),
+        unblocks=sum(
+            1
+            for d in node["blocking"]["nodes"]
+            if d["state"] == "OPEN" and READY_LABEL in _label_names(d)
+        ),
+    )
+
 
 # Dispatch encoding (ticket #27). Every Depot comment starts with COMMENT_MARK so it can
 # be told from a person's; a claim comment also carries CLAIM_MARK and its run id, and a
@@ -43,11 +149,9 @@ JWT_LIFETIME_SECONDS = 540
 COMMENT_MARK = "<!-- depot -->"
 CLAIM_MARK = "<!-- depot:claim"
 END_MARK = "<!-- depot:end -->"
-LABEL_RUNNING = "depot:running"
 LABEL_IN_REVIEW = "depot:in-review"
 LABEL_NEEDS_JEFF = "depot:needs-jeff"
 LABEL_T2 = "depot:t2"
-PAGE = 100
 
 
 class GitHubForge:
@@ -58,10 +162,12 @@ class GitHubForge:
         credentials: Credentials,
         clock: Callable[[], datetime],
         client: httpx.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """Wire the App identity, the injected clock and (for tests) a client."""
         self._credentials = credentials
         self._clock = clock
+        self._sleep = sleep
         self._client = client or httpx.Client(base_url=API_URL, timeout=30)
         self._write_tokens: dict[str, Token] = {}
 
@@ -183,6 +289,11 @@ class GitHubForge:
             required = params.get("required_status_checks", [])
             if not required:
                 problems.append("the required status checks rule lists no checks")
+            if len(required) > 1:
+                problems.append(
+                    "the Gate wants one always-running aggregate required check, "
+                    f"not {len(required)}"
+                )
             problems.extend(
                 f"required check {check['context']!r} does not pin its source app"
                 for check in required
@@ -197,6 +308,42 @@ class GitHubForge:
             if ruleset.get("bypass_actors"):
                 problems.append(f"ruleset {ruleset['name']!r} has bypass actors")
         return GateReport(problems=tuple(problems))
+
+    # --- Ticket facts ---------------------------------------------------------------
+
+    def _graphql(
+        self, repo: str, query: str, variables: dict[str, Any]
+    ) -> dict[str, Any]:
+        owner, name = repo.split("/")
+        response = self._request(
+            "POST",
+            "/graphql",
+            self.write_token(repo).value,
+            json={
+                "query": query,
+                "variables": {"owner": owner, "name": name} | variables,
+            },
+        )
+        _ok(response, f"query {repo}")
+        body = response.json()
+        if body.get("errors") and not body.get("data"):
+            raise ForgeError(f"GitHub could not query {repo}: {body['errors']}")
+        repository: dict[str, Any] = body["data"]["repository"]
+        return repository
+
+    def list_tickets(self, repo: str) -> list[Ticket]:
+        """Open `ready-for-agent` issues with the facts the Selector orders by."""
+        data = self._graphql(
+            repo,
+            TICKETS_QUERY,
+            {"ready": [READY_LABEL], "page": PAGE, "related": RELATED_PAGE},
+        )
+        return [_ticket(node) for node in data["issues"]["nodes"]]
+
+    def count_running(self, repo: str) -> int:
+        """Open issues carrying the running label."""
+        data = self._graphql(repo, RUNNING_QUERY, {"running": [RUNNING_LABEL]})
+        return int(data["issues"]["totalCount"])
 
     def remote_url(self, repo: str, scope: Scope) -> str:
         """An HTTPS remote carrying the sandbox token (READ) or write token (WRITE)."""
@@ -245,11 +392,11 @@ class GitHubForge:
             return TicketState.NEEDS_JEFF
         if LABEL_IN_REVIEW in labels:
             return TicketState.IN_REVIEW
-        if LABEL_RUNNING in labels:
+        if RUNNING_LABEL in labels:
             return TicketState.RUNNING
         return TicketState.UNCLAIMED
 
-    def get_ticket(self, repo: str, number: int) -> Ticket:
+    def get_ticket(self, repo: str, number: int) -> TicketDetail:
         """Read the issue, its Depot state from labels, and its last human comment."""
         issue = self._call(
             "GET", repo, f"/issues/{number}", f"read {repo}#{number}"
@@ -258,7 +405,7 @@ class GitHubForge:
         human = [
             c for c in self._comments(repo, number) if COMMENT_MARK not in c["body"]
         ]
-        return Ticket(
+        return TicketDetail(
             repo=repo,
             number=number,
             title=issue["title"],
@@ -295,7 +442,7 @@ class GitHubForge:
             repo,
             f"/issues/{number}/labels",
             f"label {repo}#{number}",
-            json={"labels": [LABEL_RUNNING]},
+            json={"labels": [RUNNING_LABEL]},
         )
         claims = self._live_claims(repo, number)
         if not claims or claims[0]["id"] != mine["id"]:
@@ -307,20 +454,6 @@ class GitHubForge:
                 ok_statuses=(404,),
             )
             raise AlreadyClaimedError(f"{repo}#{number} was claimed by another host")
-
-    def count_running(self, repos: tuple[str, ...]) -> int:
-        """Sum the open issues labelled running, by search, across `repos`."""
-        total = 0
-        for repo in repos:
-            query = quote(f'repo:{repo} is:issue is:open label:"{LABEL_RUNNING}"')
-            response = self._request(
-                "GET",
-                f"/search/issues?q={query}&per_page=1",
-                self.write_token(repo).value,
-            )
-            _ok(response, f"count running Tickets on {repo}")
-            total += int(response.json()["total_count"])
-        return total
 
     def find_open_pr(self, repo: str, number: int) -> PullRequest | None:
         """The open PR whose head branch is `depot/<n>-*`."""
@@ -348,7 +481,7 @@ class GitHubForge:
         self._call(
             "DELETE",
             repo,
-            f"/issues/{number}/labels/{quote(LABEL_RUNNING, safe='')}",
+            f"/issues/{number}/labels/{quote(RUNNING_LABEL, safe='')}",
             f"unlabel {repo}#{number}",
             ok_statuses=(404,),
         )
@@ -409,6 +542,118 @@ class GitHubForge:
             f"@{repo.partition('/')[0]} needs you:\n\n{reason}",
         )
 
+    # --- Gate soundness (ticket #25) ---------------------------------------------
+
+    def _pull(self, pr: PullRequestRef, token: str) -> dict[str, Any]:
+        response = self._request("GET", f"/repos/{pr.repo}/pulls/{pr.number}", token)
+        _ok(response, f"read {pr.repo}#{pr.number}")
+        pull: dict[str, Any] = response.json()
+        return pull
+
+    def _required_checks(
+        self, pr: PullRequestRef, base: str, token: str
+    ) -> list[dict[str, Any]]:
+        response = self._request(
+            "GET", f"/repos/{pr.repo}/rules/branches/{base}", token
+        )
+        _ok(response, f"read the rules on {pr.repo}@{base}")
+        return [
+            check
+            for rule in response.json()
+            if rule["type"] == "required_status_checks"
+            for check in rule.get("parameters", {}).get("required_status_checks", [])
+        ]
+
+    def gate_status(self, pr: PullRequestRef, sha: str) -> GateStatus:
+        """Judge `pr` at `sha` from the pull, the required checks and their runs."""
+        token = self.write_token(pr.repo).value
+        pull = self._pull(pr, token)
+        if pull["merged"]:
+            return GateStatus.MERGED
+        if pull["head"]["sha"] != sha:
+            return GateStatus.HEAD_MOVED
+        if pull["mergeable_state"] == "behind":
+            return GateStatus.BEHIND
+        required = self._required_checks(pr, pull["base"]["ref"], token)
+        if not required:
+            raise ForgeError(f"{pr.repo} has no required checks: the Gate is open")
+        response = self._request(
+            "GET",
+            f"/repos/{pr.repo}/commits/{sha}/check-runs?filter=latest&per_page=100",
+            token,
+        )
+        _ok(response, f"read the check runs of {sha} on {pr.repo}")
+        runs: list[dict[str, Any]] = response.json()["check_runs"]
+        results = [_check_result(check, runs) for check in required]
+        if False in results:
+            return GateStatus.FAILING
+        if None in results:
+            return GateStatus.PENDING
+        return GateStatus.PASSING
+
+    def update_branch(self, pr: PullRequestRef) -> str:
+        """Ask GitHub to merge the base in, then wait for the new head to appear."""
+        token = self.write_token(pr.repo).value
+        old = self._pull(pr, token)["head"]["sha"]
+        response = self._request(
+            "PUT",
+            f"/repos/{pr.repo}/pulls/{pr.number}/update-branch",
+            token,
+            json={"expected_head_sha": old},
+        )
+        if response.status_code == httpx.codes.UNPROCESSABLE_ENTITY:
+            message = response.json().get("message", "")
+            if "conflict" in message.lower():
+                raise BranchConflictError(f"{pr.repo}#{pr.number}: {message}")
+            raise HeadMovedError(f"{pr.repo}#{pr.number}: {message}")
+        _ok(response, f"update the branch of {pr.repo}#{pr.number}")
+        for _ in range(UPDATE_POLLS):
+            head: str = self._pull(pr, token)["head"]["sha"]
+            if head != old:
+                return head
+            self._sleep(UPDATE_POLL_SECONDS)
+        raise ForgeError(f"{pr.repo}#{pr.number} head did not change after the update")
+
+    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Arm auto-merge with `expectedHeadOid`; merge `sha` directly if already clean."""
+        token = self.write_token(pr.repo).value
+        pull = self._pull(pr, token)
+        if pull["head"]["sha"] != sha:
+            raise HeadMovedError(f"{pr.repo}#{pr.number} head is not {sha}")
+        response = self._request(
+            "POST",
+            "/graphql",
+            token,
+            json={
+                "query": ARM_MUTATION,
+                "variables": {"id": pull["node_id"], "sha": sha},
+            },
+        )
+        _ok(response, f"arm auto-merge on {pr.repo}#{pr.number}")
+        errors = response.json().get("errors")
+        if not errors:
+            return
+        message = "; ".join(e["message"] for e in errors)
+        if "clean status" in message.lower():
+            # Nothing blocks the PR, so there is nothing to wait for: merge now, still
+            # pinned to `sha` (409 means the head moved).
+            self._merge_now(pr, sha, token)
+            return
+        if self._pull(pr, token)["head"]["sha"] != sha:
+            raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
+        raise ForgeError(f"GitHub refused to arm {pr.repo}#{pr.number}: {message}")
+
+    def _merge_now(self, pr: PullRequestRef, sha: str, token: str) -> None:
+        response = self._request(
+            "PUT",
+            f"/repos/{pr.repo}/pulls/{pr.number}/merge",
+            token,
+            json={"sha": sha, "merge_method": "squash"},
+        )
+        if response.status_code == httpx.codes.CONFLICT:
+            raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
+        _ok(response, f"merge {pr.repo}#{pr.number}")
+
 
 def _claim_comment(claim: Claim) -> str:
     details = json.dumps(claim.model_dump(mode="json"), indent=2)
@@ -426,6 +671,25 @@ def _pull_request(repo: str, data: dict[str, Any]) -> PullRequest:
         url=str(data["html_url"]),
         branch=str(data["head"]["ref"]),
     )
+
+
+def _check_result(check: dict[str, Any], runs: list[dict[str, Any]]) -> bool | None:
+    """True if the required check passed, False if it did not, None if unfinished.
+
+    A run counts only if it carries the check's name and, when the rule pins a source
+    app, comes from that app. Only `success` passes: GitHub also accepts `skipped` and
+    `neutral`, which the Gate does not.
+    """
+    pinned = check.get("integration_id")
+    mine = [
+        run
+        for run in runs
+        if run["name"] == check["context"]
+        and (pinned is None or run["app"]["id"] == pinned)
+    ]
+    if not mine or any(run["status"] != "completed" for run in mine):
+        return None
+    return all(run["conclusion"] == SUCCESS for run in mine)
 
 
 def _ok(response: httpx.Response, action: str) -> None:

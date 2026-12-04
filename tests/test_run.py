@@ -48,7 +48,7 @@ class World:
 def world(cli: CliRunner, clock: Callable[[], datetime], tmp_path: Path) -> World:
     forge = FakeForge(clock)
     forge.add_repo(REPO, depot_toml='setup = "uv sync"\n')
-    forge.add_ticket(REPO, 5, title="Add the widget", body="Build a widget.")
+    forge.add_issue(REPO, 5, title="Add the widget", body="Build a widget.")
     config = tmp_path / "host.toml"
     config.write_text(f'repos = ["{REPO}"]\nmax_concurrency = 2\n')
     return World(cli, forge, FakeRunner(), config)
@@ -91,7 +91,7 @@ def test_the_claim_records_host_run_image_versions_and_ticket_facts(
     world: World,
 ) -> None:
     """The claim written at run start names everything the spec lists."""
-    world.forge.add_ticket(
+    world.forge.add_issue(
         REPO, 5, title="Add the widget", body="Build a widget.", last_comment_id="77"
     )
     world.runner.script_success()
@@ -199,8 +199,8 @@ def test_losing_the_claim_race_refuses_and_leaves_the_ticket_alone(
 
 def test_a_full_house_refuses_and_force_skips_only_that_check(world: World) -> None:
     """With every slot running, a run refuses; --force runs it anyway."""
-    world.forge.add_ticket(REPO, 1, state=TicketState.RUNNING)
-    world.forge.add_ticket(REPO, 2, state=TicketState.RUNNING)
+    world.forge.add_issue(REPO, 1, state=TicketState.RUNNING)
+    world.forge.add_issue(REPO, 2, state=TicketState.RUNNING)
 
     code, _ = world.run()
     assert code == 1
@@ -213,7 +213,7 @@ def test_a_full_house_refuses_and_force_skips_only_that_check(world: World) -> N
 
 def test_force_does_not_skip_the_claimed_guard(world: World) -> None:
     """--force skips the slot check only."""
-    world.forge.add_ticket(REPO, 5, state=TicketState.RUNNING)
+    world.forge.add_issue(REPO, 5, state=TicketState.RUNNING)
 
     code, _ = world.run("--force")
 
@@ -224,7 +224,7 @@ def test_force_does_not_skip_the_claimed_guard(world: World) -> None:
 def test_a_repo_off_the_watch_list_is_refused(world: World) -> None:
     """Depot never touches a repo that is not on the Watch list."""
     world.forge.add_repo("jeffrichley/other", depot_toml="")
-    world.forge.add_ticket("jeffrichley/other", 1)
+    world.forge.add_issue("jeffrichley/other", 1)
 
     code, _ = world.run(ticket="jeffrichley/other#1")
 
@@ -235,7 +235,7 @@ def test_a_repo_off_the_watch_list_is_refused(world: World) -> None:
 def test_a_repo_without_depot_toml_is_refused(world: World) -> None:
     """No depot.toml on the default branch means work Depot cannot gate: refused."""
     world.forge.add_repo(REPO)  # installed, no depot.toml
-    world.forge.add_ticket(REPO, 5)
+    world.forge.add_issue(REPO, 5)
 
     code, _ = world.run()
 
@@ -246,7 +246,7 @@ def test_a_repo_without_depot_toml_is_refused(world: World) -> None:
 def test_an_invalid_depot_toml_exits_two(world: World) -> None:
     """An invalid config is exit 2, the convention for config errors."""
     world.forge.add_repo(REPO, depot_toml="bogus_key = 1\n")
-    world.forge.add_ticket(REPO, 5)
+    world.forge.add_issue(REPO, 5)
 
     code, _ = world.run()
 
