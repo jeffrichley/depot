@@ -376,3 +376,24 @@ def test_a_conflicted_run_pushes_the_preserved_work_and_escalates(
     assert world.state() is TicketState.NEEDS_JEFF
     assert push.branch in (world.forge.escalation_reason(REPO, 5) or "")
     assert world.forge.pull_requests() == []
+
+
+def test_an_agent_that_exits_non_zero_after_a_commit_escalates_naming_the_exit_code(
+    world: World,
+) -> None:
+    """Exit -1 (killed after reporting) is not success: no push, no PR, the summary kept."""
+    world.runner.script_success(
+        commits=1,
+        summary="the pandas run was still going when I stopped",
+        agent_exit_code=-1,
+    )
+
+    code, _ = world.run()
+
+    reason = world.forge.escalation_reason(REPO, 5) or ""
+    assert code == 1
+    assert world.state() is TicketState.NEEDS_JEFF
+    assert "-1" in reason
+    assert "still going when I stopped" in reason
+    assert world.forge.pull_requests() == []
+    assert world.runner.pushes == []

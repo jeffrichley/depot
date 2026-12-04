@@ -33,6 +33,9 @@ from depot.runner.base import (
 )
 from depot.verdict import Verdict
 
+# Waystation's exit code for an agent it stopped after the Outcome came in.
+HANGING_EXIT = -1
+
 FAKE_IMAGE = Image(
     tag="fakeimage123",
     image_id="sha256:fake",
@@ -106,8 +109,13 @@ class FakeRunner:
         cost_usd: float = 0.25,
         turns: int = 7,
         elapsed: float = 90.0,
+        agent_exit_code: int = 0,
     ) -> None:
-        """The next run succeeds with `commits` commits (none means nothing shipped)."""
+        """The next run succeeds with `commits` commits (none means nothing shipped).
+
+        A non-zero `agent_exit_code` is waystation's own success-with-an-exit: -1 marks
+        an agent stopped after it reported its Outcome (`hanging`).
+        """
 
         def build(run_id: str) -> ImplementReport:
             result = RunSucceeded(
@@ -115,7 +123,7 @@ class FakeRunner:
                 name=None,
                 base_sha="b" * 40,
                 elapsed={"agent": elapsed},
-                agent=_agent_exit(elapsed, cost_usd, turns),
+                agent=_agent_exit(elapsed, cost_usd, turns, agent_exit_code),
                 series=Series(commits=commits, salvaged=False),
                 preserved=f"waystation/{run_id}" if commits else None,
                 outcome=ImplementOutcome(pr_title=pr_title, summary=summary),
@@ -385,11 +393,13 @@ class FakeRunner:
         self.pushes.append(Push(repo, run_id, url, branch))
 
 
-def _agent_exit(elapsed: float, cost_usd: float, turns: int) -> AgentExit:
+def _agent_exit(
+    elapsed: float, cost_usd: float, turns: int, exit_code: int = 0
+) -> AgentExit:
     return AgentExit(
-        exit_code=0,
+        exit_code=exit_code,
         elapsed=elapsed,
-        hanging=False,
+        hanging=exit_code == HANGING_EXIT,
         usage=AgentUsage(
             input_tokens=1, output_tokens=1, cost_usd=cost_usd, turns=turns
         ),

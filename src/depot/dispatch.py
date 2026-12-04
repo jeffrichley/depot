@@ -15,6 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from waystation import (
+    AgentExit,
     AgentExited,
     CommandFailed,
     Errored,
@@ -338,6 +339,8 @@ class _Attempt:
                     f"Depot bug); its work is preserved: {self._preserve(result)}",
                     run_id,
                 )
+            case RunSucceeded(agent=AgentExit(exit_code=code) as agent) if code != 0:
+                return self.escalate(self._abnormal_exit(result, agent), run_id)
             case RunSucceeded(series=series, preserved=preserved) if (
                 series is None or series.commits == 0 or preserved is None
             ):
@@ -348,6 +351,26 @@ class _Attempt:
             case RunSucceeded():
                 return self._open_pr(report, result)
         raise AssertionError("unreachable")  # pragma: no cover
+
+    def _abnormal_exit(
+        self, result: RunSucceeded[ImplementOutcome], agent: AgentExit
+    ) -> str:
+        """Why a run whose agent did not exit 0 is no success, with its summary.
+
+        Waystation returns the Outcome of an agent it stopped after the Outcome came in
+        (exit -1, `hanging`), as when the CLI waits on a background task. The Outcome is
+        still the agent's own word, and may say the work is unfinished.
+        """
+        how = " (stopped by waystation after it reported)" if agent.hanging else ""
+        kept = (
+            f"; its work is on {result.preserved} in the host clone"
+            if (result.preserved)
+            else ""
+        )
+        return (
+            f"the agent exited {agent.exit_code}{how}, so the run is not a success and "
+            f"opens no PR{kept}. Its summary: {result.outcome.summary}"
+        )
 
     def _limit_hit(self, failure: Failure, seen: str | None) -> LimitHit | None:
         """A limit hit the output hook saw, else one in the agent's failure tails."""
