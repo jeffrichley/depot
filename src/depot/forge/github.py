@@ -86,6 +86,7 @@ RUNNING_LABEL = "depot:running"
 PROBLEM_STATEMENT = "## Problem Statement"
 # One page per repo: PAGE open ready Tickets, and 50 blockers or dependants of each.
 RELATED_PAGE = 50
+DIFF_READS = 3  # tries at a diff and head that agree before failing closed
 
 TICKETS_QUERY = """
 query($owner: String!, $name: String!, $ready: [String!], $page: Int!, $related: Int!) {
@@ -710,15 +711,24 @@ class GitHubForge:
         the Bar fails closed.
         """
         token = self.write_token(pr.repo).value
-        head = self._pull(pr, token)["head"]["sha"]
-        response = self._request(
-            "GET",
-            f"/repos/{pr.repo}/pulls/{pr.number}",
-            token,
-            accept="application/vnd.github.diff",
+        for _ in range(DIFF_READS):
+            head = self._pull(pr, token)["head"]["sha"]
+            response = self._request(
+                "GET",
+                f"/repos/{pr.repo}/pulls/{pr.number}",
+                token,
+                accept="application/vnd.github.diff",
+            )
+            _ok(response, f"read the diff of {pr.repo}#{pr.number}")
+            # The diff is of whatever head GitHub had when it answered: the pair is only
+            # trusted when the head is still the one read before it.
+            if self._pull(pr, token)["head"]["sha"] == head:
+                return PullRequestDiff(
+                    head_sha=head, files=parse_git_diff(response.text)
+                )
+        raise HeadMovedError(
+            f"{pr.repo}#{pr.number} kept moving while its diff was read"
         )
-        _ok(response, f"read the diff of {pr.repo}#{pr.number}")
-        return PullRequestDiff(head_sha=head, files=parse_git_diff(response.text))
 
     def read_claim(self, repo: str, number: int) -> Claim | None:
         """The newest claim comment's JSON, whether or not its attempt has ended."""

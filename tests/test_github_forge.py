@@ -41,6 +41,15 @@ def credentials() -> Credentials:
     return Credentials(app_id="123", private_key=pem)
 
 
+NEW_FILE_DIFF = """diff --git a/a.txt b/a.txt
+new file mode 100644
+--- /dev/null
++++ b/a.txt
+@@ -0,0 +1 @@
++x
+"""
+
+
 class FakeGitHub:
     """A scripted GitHub: installations, token minting, rules and contents."""
 
@@ -73,6 +82,8 @@ class FakeGitHub:
         self.update_bodies: list[dict[str, Any]] = []
 
         self.graphql_data: dict[str, Any] = {}
+        self.diff_text = NEW_FILE_DIFF
+        self.head_script: list[str] = []  # the head each next pull read shows
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -80,6 +91,10 @@ class FakeGitHub:
             self.graphql_bodies.append(json.loads(request.content))
             return httpx.Response(200, json={"errors": self.graphql_errors})
         if path == f"/repos/{REPO}/pulls/5":
+            if "diff" in request.headers.get("accept", ""):
+                return httpx.Response(200, text=self.diff_text)
+            if self.head_script:
+                self.pull["head"] = {"sha": self.head_script.pop(0)}
             if self.update_heads and self.update_bodies:
                 self.pull["head"] = {"sha": self.update_heads.pop(0)}
             return httpx.Response(200, json=self.pull)
@@ -364,6 +379,28 @@ def test_gate_status_is_behind_when_the_pr_conflicts_with_its_base(
     github.pull["mergeable_state"] = "dirty"
 
     assert forge.gate_status(PR, "h1") == GateStatus.BEHIND
+
+
+def test_read_diff_names_the_head_the_diff_was_read_at(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """When the head moves between the two reads, the diff is read again."""
+    github.head_script = ["h1", "h2", "h2", "h2"]  # moved after the first diff
+
+    diff = forge.read_diff(PR)
+
+    assert diff.head_sha == "h2"
+    assert [f.path for f in diff.files] == ["a.txt"]
+
+
+def test_read_diff_fails_closed_when_the_head_keeps_moving(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A head that never settles is a HeadMovedError, never a mismatched pair."""
+    github.head_script = [f"h{n}" for n in range(1, 20)]
+
+    with pytest.raises(HeadMovedError):
+        forge.read_diff(PR)
 
 
 def test_gate_status_is_head_moved_for_another_sha_and_merged_once_merged(
