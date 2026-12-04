@@ -278,6 +278,10 @@ class TierCounts(BaseModel):
     incidents: int = 0
     # T2 PRs Jeff merged with no commits after the Escalation.
     over_escalation: int = 0
+    # Update-branch conflicts hit by the merged PRs, one per Resolver run started
+    # (counted from the resolver comments), so a conflict the Resolver failed on counts
+    # too. Distinct from the resolved/clean split below, which is per PR.
+    conflicts: int = 0
     resolved_merged: int = 0  # merged after a Resolver run
     resolved_struck: int = 0
     clean_merged: int = 0  # merged with no Resolver run

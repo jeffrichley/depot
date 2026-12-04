@@ -255,6 +255,9 @@ def test_counts_read_tiers_marks_resolved_and_incident_links(
         6: pull(6, labels=("depot:t1",), merged_at=OLD, updated_at=RECENT),
         7: pull(7, labels=("depot:t1",), merged_at=None),  # closed unmerged
     }
+    github.comments = {
+        2: [{"body": "<!-- depot -->\n<!-- depot:resolve run=a -->\nx"}] * 2
+    }
     github.issues = [
         {"title": "Outage", "body": f"Caused by #3 and other/repo#4 and {REPO}#6"},
         {"title": "A PR", "body": "#1", "pull_request": {}},
@@ -265,6 +268,9 @@ def test_counts_read_tiers_marks_resolved_and_incident_links(
     t1 = counts.by_tier[Tier.T1]
     assert (t1.merged, t1.reverts, t1.incidents) == (3, 1, 2)
     assert (t1.resolved_merged, t1.resolved_struck) == (1, 1)
+    assert (
+        t1.conflicts == 2
+    )  # two Resolver runs on PR 2, none counted on the clean ones
     assert (t1.clean_merged, t1.clean_struck) == (2, 2)
     assert counts.by_tier[Tier.T0].merged == 1
     assert counts.window_days == 30

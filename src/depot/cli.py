@@ -667,7 +667,7 @@ def _render_status(result: Status, now: datetime) -> None:
                 str(t.over_escalation),
                 f"{t.resolved_merged} ({t.resolved_struck})",
                 f"{t.clean_merged} ({t.clean_struck})",
-                str(t.resolved_merged),  # a conflict is what sends a PR to the Resolver
+                str(t.conflicts),
             )
     console.print("[bold]Counts[/bold]")
     console.print(counts)

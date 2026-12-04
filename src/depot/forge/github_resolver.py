@@ -11,9 +11,8 @@ from urllib.parse import quote
 
 from depot.forge.base import PullRequestRef, Sibling
 from depot.forge.github_http import Call, paged
-from depot.forge.github_reverts import COMMENT_MARK, LABEL_RESOLVED
+from depot.forge.github_reverts import COMMENT_MARK, LABEL_RESOLVED, RESOLVE_MARK
 
-RESOLVE_MARK = "<!-- depot:resolve"
 SIBLING_LIMIT = 10
 
 

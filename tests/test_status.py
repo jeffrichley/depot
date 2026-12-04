@@ -225,6 +225,21 @@ def test_exit_code_is_1_only_when_something_waits_and_asked_for(
     assert status(world)[0] == 0
 
 
+def test_conflicts_count_resolver_runs_apart_from_the_resolved_split(
+    world: WatchWorld,
+) -> None:
+    """A PR that hit two conflicts counts two, whether or not the Resolver settled it."""
+    world.forge.add_merged_pr(REPO, 11, resolved=True, conflicts=2)
+    world.forge.add_merged_pr(REPO, 12, tier=Tier.T2, conflicts=1)  # a failed resolve
+    world.forge.add_merged_pr(REPO, 13)
+
+    t1 = facts(world)["counts"][0]["by_tier"]["t1"]
+    t2 = facts(world)["counts"][0]["by_tier"]["t2"]
+
+    assert (t1["conflicts"], t1["resolved_merged"]) == (2, 1)
+    assert (t2["conflicts"], t2["resolved_merged"]) == (1, 0)
+
+
 def test_counts_cover_reverts_inside_the_window_only(world: WatchWorld) -> None:
     """A revert of a PR merged within the window counts; `--since` narrows the window."""
     now = world.clock()

@@ -31,6 +31,9 @@ LABEL_REVERTED = "depot:reverted"
 LABEL_INCIDENT = "depot:incident"
 LABEL_RESOLVED = "depot:resolved"
 LABEL_NEEDS_JEFF = "depot:needs-jeff"
+RESOLVE_MARK = (
+    "<!-- depot:resolve"  # starts each resolver comment (see github_resolver)
+)
 REVERT_MARK = "<!-- depot:reverted -->"
 COMMENT_MARK = "<!-- depot -->"  # every Depot comment starts with it (see github.py)
 DEPOT_BRANCH_PREFIX = "depot/"
@@ -208,6 +211,8 @@ class GitHubReverts:
             add(tier, f"{side}_merged")
             add(tier, "reverts", reverted)
             add(tier, "incidents", incident)
+            if side == "resolved" or tier is Tier.T2:  # a failed Resolver run escalates
+                add(tier, "conflicts", self._conflicts(repo, pull["number"]))
             if reverted or incident:
                 add(tier, f"{side}_struck")
             if tier is Tier.T2 and not self._worked_after_escalation(repo, pull):
@@ -255,6 +260,15 @@ class GitHubReverts:
                 if (bare_repo or url_repo or repo) == repo:
                     numbers.add(int(bare_n or url_n))
         return numbers
+
+    def _conflicts(self, repo: str, number: int) -> int:
+        """The Resolver runs started on the PR, one per update-branch conflict."""
+        comments = self._paged(
+            repo,
+            f"/issues/{number}/comments",
+            f"read the comments on {repo}#{number}",
+        )
+        return sum(1 for c in comments if RESOLVE_MARK in c["body"])
 
     def _worked_after_escalation(self, repo: str, pull: dict[str, Any]) -> bool:
         """True when a commit landed on `pull` after it was last escalated."""

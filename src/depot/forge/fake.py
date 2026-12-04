@@ -69,6 +69,7 @@ class _Merged:
     merged_at: datetime
     resolved: bool
     commits_after_escalation: bool
+    conflicts: int = 0
     revert_url: str | None = None  # a revert Depot has not yet been told of
     reverted_at: datetime | None = None
     reverted: bool = False  # the Revert mark: Depot's or Jeff's
@@ -771,12 +772,22 @@ class FakeForge:
         merged_at: datetime | None = None,
         resolved: bool = False,
         commits_after_escalation: bool = False,
+        conflicts: int | None = None,
     ) -> PullRequestRef:
-        """Put a merged PR on `repo`; `depot=False` is one Depot did not open."""
+        """Put a merged PR on `repo`; `depot=False` is one Depot did not open.
+
+        `conflicts` is the update-branch conflicts it hit; a resolved PR hit one unless
+        said otherwise.
+        """
         self._require_installed(repo)
         ref = PullRequestRef(repo=repo, number=number)
         self._merged[ref] = _Merged(
-            tier, depot, merged_at or self._clock(), resolved, commits_after_escalation
+            tier,
+            depot,
+            merged_at or self._clock(),
+            resolved,
+            commits_after_escalation,
+            int(resolved) if conflicts is None else conflicts,
         )
         return ref
 
@@ -847,6 +858,7 @@ class FakeForge:
                 over_escalation=sum(
                     tier is Tier.T2 and not m.commits_after_escalation for m in mine
                 ),
+                conflicts=sum(m.conflicts for m in mine),
                 resolved_merged=sum(m.resolved for m in mine),
                 resolved_struck=sum(m.resolved for m in struck),
                 clean_merged=sum(not m.resolved for m in mine),
