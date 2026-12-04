@@ -8,6 +8,10 @@ Jeff's personal software factory: **Tickets** go in, agent-built pull requests c
 A GitHub issue labelled `ready-for-agent`: fully specified work Depot may implement.
 _Avoid_: task, job, work item
 
+**Agent Brief**:
+A comment on a **Ticket** that states what to build and how to tell it's done. When a Ticket has one, the newest is its contract and the body is background.
+_Avoid_: spec comment, triage notes
+
 **Watch list**:
 The repos Depot takes **Tickets** from. A repo not on it is never touched.
 _Avoid_: tracked repos, targets
