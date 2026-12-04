@@ -25,6 +25,7 @@ from depot.forge.base import (
     AppNotInstalledError,
     BranchConflictError,
     Claim,
+    DetectedRevert,
     FileChange,
     ForgeError,
     GateReport,
@@ -33,6 +34,7 @@ from depot.forge.base import (
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
+    RepoCounts,
     RunningTicket,
     Scope,
     Ticket,
@@ -41,6 +43,7 @@ from depot.forge.base import (
     Tier,
     Token,
 )
+from depot.forge.github_reverts import GitHubReverts
 
 API_URL = "https://api.github.com"
 API_VERSION = "2022-11-28"
@@ -182,6 +185,7 @@ class GitHubForge:
         self._sleep = sleep
         self._client = client or httpx.Client(base_url=API_URL, timeout=30)
         self._write_tokens: dict[str, Token] = {}
+        self._reverts = GitHubReverts(self._call, clock)
 
     # --- HTTP ---------------------------------------------------------------------
 
@@ -839,6 +843,20 @@ class GitHubForge:
         if response.status_code == httpx.codes.CONFLICT:
             raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
         _ok(response, f"merge {pr.repo}#{pr.number}")
+
+    # --- Revert counter (ticket #37): the encoding is in `github_reverts` ---------
+
+    def find_reverts(self, repo: str, since: datetime) -> list[DetectedRevert]:
+        """Depot PRs reverted by a git revert or a Revert-button PR since `since`."""
+        return self._reverts.find_reverts(repo, since)
+
+    def mark_reverted(self, pr: PullRequestRef, revert_url: str) -> None:
+        """Label `pr` reverted and comment once, mentioning the owner."""
+        self._reverts.mark_reverted(pr, revert_url)
+
+    def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
+        """Per-Tier counts of Depot PRs merged since `since`."""
+        return self._reverts.revert_counts(repo, since)
 
 
 _MODE = re.compile(r"^(?:old mode|new mode|new file mode|deleted file mode) (\d+)$")
