@@ -22,6 +22,7 @@ RECIPE_DIR = Path(__file__).with_name("image")
 
 _CLAUDE_CODE_LATEST = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest"
 _PLUGIN_MANIFEST = "https://raw.githubusercontent.com/mattpocock/skills/main/.claude-plugin/plugin.json"
+_STAGING = "building-"  # a new image lives under this tag until its smoke check passes
 _LABEL_CLAUDE = "depot.claude-code-version"
 _LABEL_PLUGIN = "depot.plugin-version"
 
@@ -126,7 +127,9 @@ def list_images() -> list[Image]:
         for line in _docker_ok(
             ["image", "ls", REPOSITORY, "--format", "{{.Repository}}:{{.Tag}}"]
         ).splitlines()
-        if line.strip() and not line.endswith(":<none>")
+        if line.strip()
+        and not line.endswith(":<none>")
+        and not line.startswith(f"{REPOSITORY}:{_STAGING}")
     ]
     if not refs:
         return []
@@ -137,7 +140,11 @@ def list_images() -> list[Image]:
         labels = info.get("Config", {}).get("Labels") or {}
         images.append(
             Image(
-                tag=info["RepoTags"][0].split(":", 1)[1],
+                tag=next(
+                    ref.split(":", 1)[1]
+                    for ref in info["RepoTags"]
+                    if not ref.startswith(f"{REPOSITORY}:{_STAGING}")
+                ),
                 image_id=info["Id"],
                 created=info["Created"],
                 claude_code_version=labels.get(_LABEL_CLAUDE, ""),
@@ -175,6 +182,9 @@ def select_image(images: Sequence[Image], pin: str | None) -> Image:
 def prune(pin: str | None = None) -> list[str]:
     """Remove images beyond the newest three, never the pinned one.
 
+    An image a running container still uses is left for the next prune, so a run that
+    started on an old image finishes on it.
+
     Returns:
         The tags removed.
     """
@@ -182,18 +192,21 @@ def prune(pin: str | None = None) -> list[str]:
     for image in list_images()[KEEP:]:
         if image.tag == pin:
             continue
-        _docker_ok(["image", "rm", f"{REPOSITORY}:{image.tag}"])
-        removed.append(image.tag)
+        if _docker(["image", "rm", f"{REPOSITORY}:{image.tag}"]).returncode == 0:
+            removed.append(image.tag)
     return removed
 
 
-def smoke_check(tag: str, claude_code_version: str) -> str | None:
+def smoke_check(ref: str, claude_code_version: str) -> str | None:
     """Run the image: `claude --version`, then the init line must list the plugin.
+
+    Args:
+        ref: The image reference, `depot-sandbox:<tag>`.
+        claude_code_version: The version `claude --version` must report.
 
     Returns:
         None when the image is sound, else why not.
     """
-    ref = f"{REPOSITORY}:{tag}"
     version = _docker(["run", "--rm", ref, "claude", "--version"])
     if version.returncode != 0 or claude_code_version not in version.stdout:
         return f"`claude --version` did not report {claude_code_version}"
@@ -241,8 +254,9 @@ def build_image(
 ) -> BuildResult:
     """Build the image, smoke check it, and prune old ones.
 
-    A tag already on this host is not rebuilt. A new image that fails its smoke check is
-    removed, so a broken image never counts among the kept ones.
+    A tag already on this host is not rebuilt. A new image is built under a staging tag
+    that runs never select, and takes its real tag only once its smoke check passes, so
+    a broken image is never chosen and never counts among the kept ones.
 
     Args:
         claude_code_version: Claude Code to install; the newest when None.
@@ -265,17 +279,21 @@ def build_image(
         "PLUGIN_VERSION": plugin,
     }
     tag = image_tag((RECIPE_DIR / "Dockerfile").read_bytes(), build_args)
-    existing = {image.tag for image in list_images()}
-    built = tag not in existing
+    final = f"{REPOSITORY}:{tag}"
+    staging = f"{REPOSITORY}:{_STAGING}{tag}"
+    built = tag not in {image.tag for image in list_images()}
     if built:
-        command = ["build", "-t", f"{REPOSITORY}:{tag}"]
+        _docker(["image", "rm", staging])  # a leftover from a build that was cut off
+        command = ["build", "-t", staging]
         for key, value in build_args.items():
             command += ["--build-arg", f"{key}={value}"]
         _docker_ok([*command, str(RECIPE_DIR)])
-    problem = smoke_check(tag, claude)
+    problem = smoke_check(staging if built else final, claude)
+    if built:
+        if problem is None:
+            _docker_ok(["tag", staging, final])
+        _docker_ok(["image", "rm", staging])
     if problem is not None:
-        if built:
-            _docker_ok(["image", "rm", f"{REPOSITORY}:{tag}"])
         raise ImageError(f"smoke check failed for {tag}: {problem}")
     removed = prune(pin)
     image = next(image for image in list_images() if image.tag == tag)

@@ -12,6 +12,7 @@ from depot.forge.base import (
     BranchConflictError,
     Claim,
     Classification,
+    DetectedRevert,
     FileChange,
     ForgeError,
     GateReport,
@@ -21,6 +22,7 @@ from depot.forge.base import (
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
+    RepoCounts,
     RunningTicket,
     Scope,
     Ticket,
@@ -28,6 +30,7 @@ from depot.forge.base import (
     TicketDetail,
     TicketState,
     Tier,
+    TierCounts,
     Token,
 )
 
@@ -52,6 +55,22 @@ class _PullRequest:
     armed_sha: str | None = None
     merged: bool = False
     updates: int = 0
+
+
+@dataclass
+class _Merged:
+    """One merged pull request and what happened to it (ticket #37)."""
+
+    tier: Tier
+    depot: bool
+    merged_at: datetime
+    resolved: bool
+    commits_after_escalation: bool
+    revert_url: str | None = None  # a revert Depot has not yet been told of
+    reverted_at: datetime | None = None
+    reverted: bool = False  # the Revert mark: Depot's or Jeff's
+    incident: bool = False
+    mark_comments: int = 0
 
 
 class FakeForge:
@@ -95,6 +114,9 @@ class FakeForge:
         self._update_diffs: dict[PullRequestRef, tuple[FileChange, ...]] = {}
         # Assessor (ticket #30)
         self._contexts: dict[tuple[str, int], TicketContext] = {}
+
+        # Revert counter (ticket #37)
+        self._merged: dict[PullRequestRef, _Merged] = {}
 
         self._pulls: dict[PullRequestRef, _PullRequest] = {}
         self._tickets: dict[str, list[Ticket]] = {}
@@ -682,3 +704,100 @@ class FakeForge:
     def remove_needs_jeff(self, repo: str, number: int) -> None:
         """Jeff removes `depot:needs-jeff` from a Ticket: it is back in line."""
         self._set_state(repo, number, TicketState.UNCLAIMED)
+
+    # --- Revert counter (ticket #37) ---
+
+    def add_merged_pr(  # noqa: PLR0913 - one keyword per fact a test may set
+        self,
+        repo: str,
+        number: int,
+        *,
+        tier: Tier = Tier.T1,
+        depot: bool = True,
+        merged_at: datetime | None = None,
+        resolved: bool = False,
+        commits_after_escalation: bool = False,
+    ) -> PullRequestRef:
+        """Put a merged PR on `repo`; `depot=False` is one Depot did not open."""
+        self._require_installed(repo)
+        ref = PullRequestRef(repo=repo, number=number)
+        self._merged[ref] = _Merged(
+            tier, depot, merged_at or self._clock(), resolved, commits_after_escalation
+        )
+        return ref
+
+    def revert(
+        self, pr: PullRequestRef, url: str, *, at: datetime | None = None
+    ) -> None:
+        """A later change on the default branch reverts `pr` (a commit or a button PR)."""
+        self._merged[pr].revert_url = url
+        self._merged[pr].reverted_at = at or self._clock()
+
+    def mark_reverted_by_hand(self, pr: PullRequestRef) -> None:
+        """Jeff puts the Revert label on `pr`, for a fix-forward Depot cannot see."""
+        self._merged[pr].reverted = True
+
+    def mark_incident(self, pr: PullRequestRef) -> None:
+        """Jeff marks `pr` an Incident, on the PR or on an issue linking it."""
+        self._merged[pr].incident = True
+
+    def is_marked_reverted(self, pr: PullRequestRef) -> bool:
+        """True when `pr` carries the Revert mark."""
+        return self._merged[pr].reverted
+
+    def revert_comments(self, pr: PullRequestRef) -> int:
+        """How many revert comments Depot wrote on `pr`."""
+        return self._merged[pr].mark_comments
+
+    def find_reverts(self, repo: str, since: datetime) -> list[DetectedRevert]:
+        """Reverted Depot PRs of `repo` merged since `since`."""
+        self._require_installed(repo)
+        return [
+            DetectedRevert(
+                original=ref, revert_url=merged.revert_url, marked=merged.reverted
+            )
+            for ref, merged in self._merged.items()
+            if ref.repo == repo
+            and merged.depot
+            and merged.revert_url is not None
+            and merged.reverted_at is not None
+            and merged.reverted_at >= since
+        ]
+
+    def mark_reverted(self, pr: PullRequestRef, revert_url: str) -> None:
+        """Label `pr` reverted and comment once."""
+        merged = self._merged[pr]
+        if not merged.reverted:
+            merged.revert_url = revert_url
+            merged.reverted = True
+            merged.mark_comments += 1
+
+    def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
+        """Count the Depot PRs of `repo` merged since `since`, per Tier."""
+        self._require_installed(repo)
+        by_tier: dict[Tier, TierCounts] = {}
+        for tier in Tier:
+            mine = [
+                m
+                for ref, m in self._merged.items()
+                if ref.repo == repo
+                and m.depot
+                and m.tier is tier
+                and m.merged_at >= since
+            ]
+            struck = [m for m in mine if m.reverted or m.incident]
+            by_tier[tier] = TierCounts(
+                merged=len(mine),
+                reverts=sum(m.reverted for m in mine),
+                incidents=sum(m.incident for m in mine),
+                over_escalation=sum(
+                    tier is Tier.T2 and not m.commits_after_escalation for m in mine
+                ),
+                resolved_merged=sum(m.resolved for m in mine),
+                resolved_struck=sum(m.resolved for m in struck),
+                clean_merged=sum(not m.resolved for m in mine),
+                clean_struck=sum(not m.resolved for m in struck),
+            )
+        return RepoCounts(
+            repo=repo, window_days=(self._clock() - since).days, by_tier=by_tier
+        )

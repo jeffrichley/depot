@@ -18,20 +18,34 @@ from rich.console import Console
 from rich.table import Table
 
 from depot import image as sandbox_image
-from depot.check import Services, exit_code, run_checks
+from depot.check import Services, check_webhook, exit_code, run_checks
 from depot.config import (
     ConfigError,
     Credentials,
+    HostConfig,
     load_host_config,
     resolve_config_path,
+    webhook_secret,
 )
 from depot.dispatch import Outcome, RunRefusedError, run_ticket
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
-from depot.hoststate import FileHostState
+from depot.hoststate import FileHostState, HostState
+from depot.reverts import RevertScanStep
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
-from depot.watch import AlreadyWatchingError, Daemon, HostLock, default_lock_path
+from depot.upgrade import UpgradeError, upgrade_host
+from depot.watch import (
+    AlreadyWatchingError,
+    Daemon,
+    HostLock,
+    ImageRefresh,
+    PollStep,
+    TimerWake,
+    Wake,
+    default_lock_path,
+)
+from depot.webhook import Trigger, WebhookReceiver
 
 INVALID_EXIT = 2  # exit code for an invalid config, per the 0/1/2 convention
 
@@ -87,7 +101,7 @@ def check(
     try:
         host = load_host_config(resolve_config_path(config))
         services = _services(ctx)
-        results = run_checks(host, services.forge)
+        results = [*run_checks(host, services.forge), *check_webhook(host)]
     except ConfigError as error:
         if as_json:
             typer.echo(json.dumps({"ok": False, "error": str(error)}))
@@ -299,24 +313,39 @@ def watch(
     )
     path = resolve_config_path(config)
     try:
-        load_host_config(path)  # fail at startup on a typo; later polls just skip
+        host = load_host_config(
+            path
+        )  # fail at startup on a typo; later polls just skip
         services = _services(ctx)
     except ConfigError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(INVALID_EXIT) from error
     try:
         lock = HostLock(services.lock_path or default_lock_path())
-        with lock:
+        with lock, contextlib.ExitStack() as stack:
+            host_state = services.host_state or FileHostState()
+            clock = services.clock or _real_clock
+            wake: Wake = services.wake or TimerWake()
+            host_state.set_webhook_listening(None)  # a crash may have left it set
+            _start_webhook(
+                stack,
+                host=host,
+                path=path,
+                wake=wake,
+                host_state=host_state,
+                clock=clock,
+            )
             daemon = Daemon(
                 load_host=lambda: load_host_config(path),
                 forge=services.forge,
                 runner=services.runner or WaystationRunner(),
                 host_name=services.host_name or socket.gethostname(),
-                host_state=services.host_state or FileHostState(),
-                clock=services.clock or _real_clock,
+                host_state=host_state,
+                clock=clock,
                 executor=services.executor,
-                wake=services.wake,
+                wake=wake,
             )
+            daemon.steps.extend(_poll_steps(services))
             stop = threading.Event()
             interval = _interval_reader(path)
             try:
@@ -331,6 +360,57 @@ def watch(
         raise typer.Exit(1) from error
 
 
+def _start_webhook(  # noqa: PLR0913 - the pieces the receiver wires to
+    stack: contextlib.ExitStack,
+    *,
+    host: HostConfig,
+    path: Path,
+    wake: Wake,
+    host_state: HostState,
+    clock: Callable[[], datetime],
+) -> None:
+    """Listen for webhooks when `webhook_port` and the secret are set; else polling only.
+
+    A listener that cannot start is logged and skipped: a webhook is only a wake-up, so
+    the daemon never depends on it.
+    """
+    if host.webhook_port is None:
+        return
+    if not isinstance(wake, Trigger):
+        logging.getLogger("depot.webhook").error("this wake cannot be triggered")
+        return
+    secret = webhook_secret()
+    if secret is None:
+        logging.getLogger("depot.webhook").error(
+            "webhook_port is set but DEPOT_WEBHOOK_SECRET is not: webhooks are off"
+        )
+        return
+    receiver = WebhookReceiver(
+        port=host.webhook_port,
+        secret=secret,
+        load_host=lambda: load_host_config(path),
+        wake=wake,
+        host_state=host_state,
+        clock=clock,
+    )
+    try:
+        stack.enter_context(receiver)
+    except OSError as error:
+        logging.getLogger("depot.webhook").error(
+            "cannot listen on port %s, so webhooks are off: %s",
+            host.webhook_port,
+            error,
+        )
+
+
+def _poll_steps(services: Services) -> list[PollStep]:
+    """The steps that follow the claim step, one line each as tickets add them."""
+    return [
+        RevertScanStep(),  # ticket #37
+        services.image_refresh or ImageRefresh(),  # ticket #40
+    ]
+
+
 def _interval_reader(path: Path) -> Callable[[], float]:
     """The current `poll_interval`, re-read each time; the last good one if unreadable."""
     last = 60.0
@@ -342,3 +422,42 @@ def _interval_reader(path: Path) -> Callable[[], float]:
         return last
 
     return read
+
+
+# --- depot upgrade (ticket #40) ---------------------------------------------------------
+
+
+@app.command()
+def upgrade(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+) -> None:
+    """Upgrade Depot, rebuild the sandbox image and restart the daemon.
+
+    Runs `uv tool upgrade depot-factory`, then `depot image build` from the new version,
+    then restarts the daemon through its systemd user unit or launchd agent. With neither
+    installed it says to restart `depot watch` yourself. Exit 0 on success, 1 when a step
+    fails (the daemon is left running), 2 when the host config is invalid.
+    """
+    services = ctx.obj if isinstance(ctx.obj, Services) else None
+    try:
+        host = load_host_config(resolve_config_path(config))
+        result = upgrade_host(
+            pin=host.image_pin,
+            run=services.run_command if services else None,
+            os_name=services.os_name if services else None,
+        )
+    except ConfigError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+    except UpgradeError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(1) from error
+    typer.echo("upgraded depot-factory and rebuilt the sandbox image")
+    if result.restarted is None:
+        typer.echo("restart `depot watch` yourself")
+    else:
+        typer.echo(f"restarted the daemon through {result.restarted}")
