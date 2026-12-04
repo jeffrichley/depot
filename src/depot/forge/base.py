@@ -181,7 +181,7 @@ class Tier(StrEnum):
     @property
     def rank(self) -> int:
         """0, 1, 2: a Tier is raised when its rank goes up, never lowered."""
-        return list(Tier).index(self)
+        return {Tier.T0: 0, Tier.T1: 1, Tier.T2: 2}[self]
 
 
 class FileChange(BaseModel):

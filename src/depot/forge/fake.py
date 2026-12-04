@@ -39,6 +39,7 @@ from depot.forge.base import (
     Tier,
     TierCounts,
     Token,
+    ticket_of_branch,
 )
 
 WRITE_PERMISSIONS = {
@@ -315,7 +316,7 @@ class FakeForge:
         """Jeff closes a Depot PR without merging it."""
         self._prs.remove(pr)
         self._closed_unmerged_prs.append(pr)
-        ticket = self._ticket_of_branch(pr.branch)
+        ticket = ticket_of_branch(pr.branch)
         if ticket is not None:
             self._closed_unmerged.add((pr.repo, ticket))
 
@@ -340,7 +341,7 @@ class FakeForge:
     def open_pr(
         self, repo: str, number: int, branch: str, title: str, body: str
     ) -> PullRequest:
-        """Open a PR, move the Ticket to review and escalate the PR (fail closed)."""
+        """Open an unclassified PR (no Tier, not escalated) and move the Ticket to review."""
         self._ticket(repo, number)
         pr = PullRequest(
             repo=repo,
@@ -478,7 +479,7 @@ class FakeForge:
         for pr in self._prs:
             ref = PullRequestRef(repo=repo, number=pr.number)
             pull = self._pulls.get(ref)
-            ticket = self._ticket_of_branch(pr.branch)
+            ticket = ticket_of_branch(pr.branch)
             if (
                 pr.repo != repo
                 or pr.number not in self._lane
@@ -497,11 +498,6 @@ class FakeForge:
                 )
             )
         return sorted(found, key=lambda e: self._queued[e.ref.number])
-
-    @staticmethod
-    def _ticket_of_branch(branch: str) -> int | None:
-        head = branch.removeprefix("depot/").partition("-")[0]
-        return int(head) if branch.startswith("depot/") and head.isdigit() else None
 
     def mark_merging(self, pr: PullRequestRef) -> None:
         """Mark `pr` as the lane head."""
@@ -1121,7 +1117,7 @@ class FakeForge:
             merged_at = self._pr_merged_at.get(pr.number)
             tier = self._tiers.get(pr.number)
             decision = self._decisions.get(ref)
-            ticket = self._ticket_of_branch(pr.branch)
+            ticket = ticket_of_branch(pr.branch)
             found.append(
                 PullHistory(
                     repo=repo,

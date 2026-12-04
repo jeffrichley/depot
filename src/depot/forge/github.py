@@ -52,6 +52,7 @@ from depot.forge.base import (
     TicketState,
     Tier,
     Token,
+    ticket_of_branch,
 )
 from depot.forge.github_export import (
     CLASSIFIED,
@@ -567,7 +568,7 @@ class GitHubForge:
             f"list the closed PRs of {repo}",
         )
         for pull in islice(closed, CLOSED_SCAN):
-            number = _ticket_of_branch(pull["head"]["ref"])
+            number = ticket_of_branch(pull["head"]["ref"])
             if number not in waiting:
                 continue
             waiting.discard(number)  # the newest PR of a Ticket decides
@@ -768,7 +769,7 @@ class GitHubForge:
         """Read the PR's raw git diff, which alone states modes, symlinks, submodules.
 
         GitHub refuses a diff over 20000 lines or 300 files; that is a ForgeError, so
-        the Bar fails closed.
+        the PR stays unclassified and unmergeable.
         """
         token = self.write_token(pr.repo).value
         for _ in range(DIFF_READS):
@@ -836,7 +837,7 @@ class GitHubForge:
             for data in paged(
                 self._call, repo, "/pulls?state=open", f"list pull requests on {repo}"
             )
-            if _ticket_of_branch(data["head"]["ref"]) is not None
+            if ticket_of_branch(data["head"]["ref"]) is not None
             and not {label["name"] for label in data["labels"]} & tiers
         ]
 
@@ -851,7 +852,8 @@ class GitHubForge:
                 f"read {pr.repo}#{pr.number}",
             ).json()
         }
-        return next((t for t, name in TIER_LABELS.items() if name in labels), None)
+        found = [t for t, name in TIER_LABELS.items() if name in labels]
+        return max(found, key=lambda t: t.rank, default=None)
 
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
         """Make `tier` the PR's only Tier label, then write or edit its why-comment."""
@@ -860,6 +862,15 @@ class GitHubForge:
         if tier is Tier.T2:
             wanted.add(LABEL_NEEDS_JEFF)
             every.add(LABEL_MERGING)  # T2 leaves the lane; T0/T1 keep a head's mark
+        # Add before removing: a crash in between must never leave a classified PR
+        # with no Tier label, which would read as unclassified and could be lowered.
+        self._call(
+            "POST",
+            pr.repo,
+            f"/issues/{pr.number}/labels",
+            f"label {pr.repo}#{pr.number}",
+            json={"labels": sorted(wanted)},
+        )
         for label in sorted(every - wanted):
             self._call(
                 "DELETE",
@@ -868,13 +879,6 @@ class GitHubForge:
                 f"unlabel {pr.repo}#{pr.number}",
                 ok_statuses=(404,),
             )
-        self._call(
-            "POST",
-            pr.repo,
-            f"/issues/{pr.number}/labels",
-            f"label {pr.repo}#{pr.number}",
-            json={"labels": sorted(wanted)},
-        )
         mention = f"@{pr.repo.partition('/')[0]} this PR needs you.\n\n"
         body = f"{COMMENT_MARK}\n{WHY_MARK}\n{mention if tier is Tier.T2 else ''}{why}"
         existing = next(
@@ -919,7 +923,7 @@ class GitHubForge:
             self._call, repo, "/pulls?state=open", f"list pull requests on {repo}"
         ):
             labels = {label["name"] for label in data["labels"]}
-            number = _ticket_of_branch(data["head"]["ref"])
+            number = ticket_of_branch(data["head"]["ref"])
             if not labels & tiers or number is None:
                 continue
             ref = PullRequestRef(repo=repo, number=int(data["number"]))
@@ -1227,12 +1231,6 @@ def _claim_comment(claim: Claim) -> str:
         f"Claimed by `{claim.host}`, run `{claim.run_id}`, image "
         f"`{claim.image_tag}`.\n\n```json\n{details}\n```"
     )
-
-
-def _ticket_of_branch(branch: str) -> int | None:
-    """The Ticket number in a `depot/<n>-<run_id>` branch, else None."""
-    match = re.fullmatch(r"depot/(\d+)-.+", branch)
-    return int(match.group(1)) if match else None
 
 
 def _pull_request(repo: str, data: dict[str, Any]) -> PullRequest:

@@ -42,8 +42,12 @@ _Avoid_: CI check (for the whole gate)
 
 **Tier**:
 The class the **Bar** assigns one pull request: T0 (docs-only: auto-merge with no review), T1 (the **Assessor** cleared it: auto-merge), T2 (**Escalation**).
-A new pull request has no Tier until the **Bar** decides, so it can never merge (the Merge lane takes only T0 and T1); the next poll classifies it. Depot can raise a Tier, never lower it: a re-assessment that would give a lower one (a new head, an edited Ticket) keeps the current Tier. There is no exception; a T2 Jeff wants merged, Jeff merges himself.
+Depot can raise a Tier, never lower it: a re-assessment that would give a lower one (a new head, an edited Ticket) keeps the current Tier. There is no exception; a T2 Jeff wants merged, Jeff merges himself.
 _Avoid_: risk level, category
+
+**Unclassified**:
+A pull request the **Bar** has not yet given a **Tier**: no Tier, no needs-jeff, nobody mentioned. It can never merge, since the Merge lane takes only T0 and T1, and the next poll runs the Bar on it. `depot status` shows it as awaiting the Bar; `depot export` gives it `tier: null`.
+_Avoid_: pending, born T2
 
 **Protected path**:
 A path whose change always makes a pull request T2, whatever else it contains.

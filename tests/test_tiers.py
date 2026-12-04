@@ -44,14 +44,13 @@ def test_a_new_pr_has_no_tier_and_notifies_nobody_before_the_bar_runs(
     world: WatchWorld,
 ) -> None:
     """Unclassified: no Tier, no needs-jeff, no mention, not in the Merge lane."""
-    ref = opened_without_the_bar(world)
+    opened_without_the_bar(world)
 
     [pr] = world.forge.pull_requests()
     assert world.forge.tier_of(pr) is None
     assert not world.forge.pr_escalated(pr)
     assert not world.forge.waits_for_merge_lane(pr)
     assert world.forge.owner_notes(REPO, 1) == []
-    assert ref.number == pr.number
 
 
 def test_a_crash_between_open_and_the_bar_leaves_the_pr_unmerged(

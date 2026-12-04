@@ -298,9 +298,7 @@ def test_a_t2_pr_merged_with_no_commits_after_its_escalation_is_over_escalation(
     github.pulls = {
         1: pull(1, labels=("depot:t2",)),
         2: pull(2, labels=("depot:t2",)),
-        3: pull(
-            3
-        ),  # no Tier label fails closed as T2; escalation unknown: since opened
+        3: pull(3),  # no Tier label counts as T2 here; escalation unknown: since opened
     }
     github.events = {1: escalated(escalated_at), 2: escalated(escalated_at)}
     github.pr_commits = {
