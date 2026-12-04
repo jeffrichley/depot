@@ -4,7 +4,8 @@ This slice covers host config, each repo's App installation and tokens, `depot.t
 and Gate config. Docker and the image smoke check arrive with the image manager.
 """
 
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,7 +18,7 @@ from depot.config import ConfigError, HostConfig, parse_repo_config
 from depot.forge.base import AppNotInstalledError, Forge, ForgeError
 from depot.hoststate import HostState
 from depot.runner.base import Runner
-from depot.watch import Wake
+from depot.watch import PollStep, Wake
 
 
 class Status(StrEnum):
@@ -52,6 +53,13 @@ class Services:
     executor: Executor | None = None
     wake: Wake | None = None
     lock_path: Path | None = None
+    # Image refresh and `depot upgrade` (ticket #40): the daily refresh step, the commands
+    # `depot upgrade` runs on the host, and the OS name it picks systemd or launchd by.
+    image_refresh: PollStep | None = None
+    run_command: Callable[[Sequence[str]], subprocess.CompletedProcess[str]] | None = (
+        None
+    )
+    os_name: str | None = None
 
 
 def exit_code(results: list[CheckResult]) -> int:

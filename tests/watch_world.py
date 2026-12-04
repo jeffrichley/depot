@@ -16,6 +16,7 @@ from depot.forge.fake import FakeForge
 from depot.hoststate import MemoryHostState
 from depot.runner.base import ImplementReport, ImplementRequest
 from depot.runner.fake import FakeRunner
+from depot.watch import PollContext, PollStep
 
 REPO = "jeffrichley/proving"
 TOML = 'setup = "uv sync"\n'
@@ -48,6 +49,10 @@ class ScriptedWake:
             self.actions.pop(0)()
 
 
+def no_image_refresh(_ctx: PollContext) -> None:
+    """The daily image refresh, switched off: tests never touch docker or the network."""
+
+
 class CrashingRunner(FakeRunner):
     """A runner whose process dies once the claim is written: the host crashed mid-run."""
 
@@ -67,6 +72,8 @@ class WatchWorld:
     clock: Callable[[], datetime]
     wake: ScriptedWake = field(default_factory=ScriptedWake)
     host_name: str = "test-host"
+    # None runs the real `ImageRefresh`; tests of it set their own over fake docker.
+    image_refresh: PollStep | None = no_image_refresh
 
     def services(self, runner: FakeRunner | None = None) -> Services:
         return Services(
@@ -78,6 +85,7 @@ class WatchWorld:
             executor=InlineExecutor(),
             wake=self.wake,
             lock_path=self.lock,
+            image_refresh=self.image_refresh,
         )
 
     def watch(
