@@ -49,6 +49,7 @@ from depot.forge.base import (
     Tier,
     Token,
 )
+from depot.forge.github_http import PAGE, paged
 from depot.forge.github_pause import GitHubPause
 from depot.forge.github_resolver import GitHubResolver
 from depot.forge.github_reverts import GitHubReverts
@@ -83,8 +84,7 @@ READY_LABEL = "ready-for-agent"
 STATE_LABEL_PREFIX = "depot:"
 RUNNING_LABEL = "depot:running"
 PROBLEM_STATEMENT = "## Problem Statement"
-# One page per repo: 100 open ready Tickets, and 50 blockers or dependants of each.
-PAGE = 100
+# One page per repo: PAGE open ready Tickets, and 50 blockers or dependants of each.
 RELATED_PAGE = 50
 
 TICKETS_QUERY = """
@@ -414,19 +414,14 @@ class GitHubForge:
         return response
 
     def _comments(self, repo: str, number: int) -> list[dict[str, Any]]:
-        comments: list[dict[str, Any]] = []
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
+        return list(
+            paged(
+                self._call,
                 repo,
-                f"/issues/{number}/comments?per_page={PAGE}&page={page}",
+                f"/issues/{number}/comments",
                 f"read the comments on {repo}#{number}",
-            ).json()
-            comments.extend(batch)
-            if len(batch) < PAGE:
-                return comments
-            page += 1
+            )
+        )
 
     @staticmethod
     def _state(labels: list[str]) -> TicketState:
@@ -500,20 +495,12 @@ class GitHubForge:
     def find_open_pr(self, repo: str, number: int) -> PullRequest | None:
         """The open PR whose head branch is `depot/<n>-*`."""
         prefix = f"depot/{number}-"
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
-                repo,
-                f"/pulls?state=open&per_page={PAGE}&page={page}",
-                f"list pull requests on {repo}",
-            ).json()
-            for pr in batch:
-                if pr["head"]["ref"].startswith(prefix):
-                    return _pull_request(repo, pr)
-            if len(batch) < PAGE:
-                return None
-            page += 1
+        for pr in paged(
+            self._call, repo, "/pulls?state=open", f"list pull requests on {repo}"
+        ):
+            if pr["head"]["ref"].startswith(prefix):
+                return _pull_request(repo, pr)
+        return None
 
     def attempt_branch(self, number: int, run_id: str) -> str:
         """`depot/<n>-<run_id>`."""
@@ -592,31 +579,25 @@ class GitHubForge:
     def running_tickets(self, repo: str) -> list[RunningTicket]:
         """Open issues labelled running, each with its oldest live claim comment."""
         found: list[RunningTicket] = []
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
-                repo,
-                f"/issues?state=open&labels={quote(RUNNING_LABEL, safe='')}"
-                f"&per_page={PAGE}&page={page}",
-                f"list the running Tickets on {repo}",
-            ).json()
-            for issue in batch:
-                if "pull_request" in issue:
-                    continue
-                won = self._winning_claim(repo, int(issue["number"]))
-                if won is not None:
-                    found.append(
-                        RunningTicket(
-                            repo=repo,
-                            number=int(issue["number"]),
-                            claim=won[0],
-                            since=won[1],
-                        )
+        for issue in paged(
+            self._call,
+            repo,
+            f"/issues?state=open&labels={quote(RUNNING_LABEL, safe='')}",
+            f"list the running Tickets on {repo}",
+        ):
+            if "pull_request" in issue:
+                continue
+            won = self._winning_claim(repo, int(issue["number"]))
+            if won is not None:
+                found.append(
+                    RunningTicket(
+                        repo=repo,
+                        number=int(issue["number"]),
+                        claim=won[0],
+                        since=won[1],
                     )
-            if len(batch) < PAGE:
-                return found
-            page += 1
+                )
+        return found
 
     def _winning_claim(
         self, repo: str, number: int
@@ -657,21 +638,15 @@ class GitHubForge:
     def image_broken_issue(self, host: str) -> str | None:
         """The open issue titled for `host` among those labelled image-broken."""
         title = self._image_broken_title(host)
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
-                DEPOT_REPO,
-                f"/issues?state=open&labels={LABEL_IMAGE_BROKEN}"
-                f"&per_page={PAGE}&page={page}",
-                f"list image-broken issues on {DEPOT_REPO}",
-            ).json()
-            for issue in batch:
-                if issue["title"] == title and "pull_request" not in issue:
-                    return str(issue["html_url"])
-            if len(batch) < PAGE:
-                return None
-            page += 1
+        for issue in paged(
+            self._call,
+            DEPOT_REPO,
+            f"/issues?state=open&labels={LABEL_IMAGE_BROKEN}",
+            f"list image-broken issues on {DEPOT_REPO}",
+        ):
+            if issue["title"] == title and "pull_request" not in issue:
+                return str(issue["html_url"])
+        return None
 
     def report_image_broken(self, host: str, detail: str) -> str:
         """Open the host's issue, labelled needs-jeff, unless one is open already."""
@@ -698,41 +673,33 @@ class GitHubForge:
     def escalations(self, repo: str) -> list[Escalation]:
         """Open issues and PRs labelled needs-jeff, except the image-broken issues."""
         found: list[Escalation] = []
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
-                repo,
-                f"/issues?state=open&labels={quote(LABEL_NEEDS_JEFF, safe='')}"
-                f"&per_page={PAGE}&page={page}",
-                f"list the Escalations on {repo}",
-            ).json()
-            for issue in batch:
-                if LABEL_IMAGE_BROKEN in _label_names_rest(issue):
-                    continue
-                is_pr = "pull_request" in issue
-                found.append(
-                    Escalation(
-                        repo=repo,
-                        number=int(issue["number"]),
-                        kind=(
-                            EscalationKind.PULL_REQUEST
-                            if is_pr
-                            else EscalationKind.TICKET
-                        ),
-                        title=str(issue["title"]),
-                        url=str(issue["html_url"]),
-                        action=(
-                            "review the PR, then merge or close it"
-                            if is_pr
-                            else f"remove the `{LABEL_NEEDS_JEFF}` label to put "
-                            "it back in line"
-                        ),
-                    )
+        for issue in paged(
+            self._call,
+            repo,
+            f"/issues?state=open&labels={quote(LABEL_NEEDS_JEFF, safe='')}",
+            f"list the Escalations on {repo}",
+        ):
+            if LABEL_IMAGE_BROKEN in _label_names_rest(issue):
+                continue
+            is_pr = "pull_request" in issue
+            found.append(
+                Escalation(
+                    repo=repo,
+                    number=int(issue["number"]),
+                    kind=(
+                        EscalationKind.PULL_REQUEST if is_pr else EscalationKind.TICKET
+                    ),
+                    title=str(issue["title"]),
+                    url=str(issue["html_url"]),
+                    action=(
+                        "review the PR, then merge or close it"
+                        if is_pr
+                        else f"remove the `{LABEL_NEEDS_JEFF}` label to put "
+                        "it back in line"
+                    ),
                 )
-            if len(batch) < PAGE:
-                return found
-            page += 1
+            )
+        return found
 
     # --- Bar (ticket #29) -----------------------------------------------------------
 
@@ -848,36 +815,27 @@ class GitHubForge:
         """Open `depot/*` PRs labelled t0 or t1 whose Ticket is in review, FIFO."""
         tiers = {TIER_LABELS[Tier.T0], TIER_LABELS[Tier.T1]}
         queue: list[LanePR] = []
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
-                repo,
-                f"/pulls?state=open&per_page={PAGE}&page={page}",
-                f"list pull requests on {repo}",
-            ).json()
-            for data in batch:
-                labels = {label["name"] for label in data["labels"]}
-                number = _ticket_of_branch(data["head"]["ref"])
-                if not labels & tiers or number is None:
-                    continue
-                ref = PullRequestRef(repo=repo, number=int(data["number"]))
-                why = self._why_comment(ref)
-                if why is None or (
-                    self.get_ticket(repo, number).state is not TicketState.IN_REVIEW
-                ):
-                    continue
-                queue.append(
-                    LanePR(
-                        ref=ref,
-                        ticket=number,
-                        queued_at=datetime.fromisoformat(why["created_at"]),
-                        merging=LABEL_MERGING in labels,
-                    )
+        for data in paged(
+            self._call, repo, "/pulls?state=open", f"list pull requests on {repo}"
+        ):
+            labels = {label["name"] for label in data["labels"]}
+            number = _ticket_of_branch(data["head"]["ref"])
+            if not labels & tiers or number is None:
+                continue
+            ref = PullRequestRef(repo=repo, number=int(data["number"]))
+            why = self._why_comment(ref)
+            if why is None or (
+                self.get_ticket(repo, number).state is not TicketState.IN_REVIEW
+            ):
+                continue
+            queue.append(
+                LanePR(
+                    ref=ref,
+                    ticket=number,
+                    queued_at=datetime.fromisoformat(why["created_at"]),
+                    merging=LABEL_MERGING in labels,
                 )
-            if len(batch) < PAGE:
-                break
-            page += 1
+            )
         return sorted(queue, key=lambda e: (e.queued_at, e.ref.number))
 
     def mark_merging(self, pr: PullRequestRef) -> None:
@@ -967,7 +925,7 @@ class GitHubForge:
             raise ForgeError(f"{pr.repo} has no required checks: the Gate is open")
         response = self._request(
             "GET",
-            f"/repos/{pr.repo}/commits/{sha}/check-runs?filter=latest&per_page=100",
+            f"/repos/{pr.repo}/commits/{sha}/check-runs?filter=latest&per_page={PAGE}",
             token,
         )
         _ok(response, f"read the check runs of {sha} on {pr.repo}")

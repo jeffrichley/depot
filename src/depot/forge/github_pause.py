@@ -11,13 +11,8 @@ from datetime import datetime
 from typing import Any
 
 from depot.forge.base import PullRequestRef
-from depot.forge.github_reverts import (
-    COMMENT_MARK,
-    LABEL_NEEDS_JEFF,
-    PAGE,
-    Call,
-    GitHubReverts,
-)
+from depot.forge.github_http import Call, paged
+from depot.forge.github_reverts import COMMENT_MARK, LABEL_NEEDS_JEFF, GitHubReverts
 
 LABEL_PAUSED = "depot:paused"
 PAUSE_TITLE = "Depot paused: auto-merge off"
@@ -38,36 +33,27 @@ class GitHubPause:
         self._reverts = reverts
 
     def _issues(self, repo: str, state: str) -> list[dict[str, Any]]:
-        found: list[dict[str, Any]] = []
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
+        return [
+            issue
+            for issue in paged(
+                self._call,
                 repo,
-                f"/issues?labels={LABEL_PAUSED.replace(':', '%3A')}&state={state}"
-                f"&per_page={PAGE}&page={page}",
+                f"/issues?labels={LABEL_PAUSED.replace(':', '%3A')}&state={state}",
                 f"list the Pause issues of {repo}",
-            ).json()
-            found += [i for i in batch if "pull_request" not in i]
-            if len(batch) < PAGE:
-                return found
-            page += 1
+            )
+            if "pull_request" not in issue
+        ]
 
     def _struck_numbers(self, repo: str, issue: dict[str, Any]) -> set[int]:
         numbers = {int(n) for n in _STRIKE.findall(issue.get("body") or "")}
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET",
-                repo,
-                f"/issues/{issue['number']}/comments?per_page={PAGE}&page={page}",
-                f"read the comments on {repo}#{issue['number']}",
-            ).json()
-            for comment in batch:
-                numbers |= {int(n) for n in _STRIKE.findall(comment["body"])}
-            if len(batch) < PAGE:
-                return numbers
-            page += 1
+        for comment in paged(
+            self._call,
+            repo,
+            f"/issues/{issue['number']}/comments",
+            f"read the comments on {repo}#{issue['number']}",
+        ):
+            numbers |= {int(n) for n in _STRIKE.findall(comment["body"])}
+        return numbers
 
     def pause_issue(self, repo: str) -> str | None:
         """The URL of the open Pause issue, or None."""

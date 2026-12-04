@@ -15,10 +15,8 @@ the cursor, so a repeat scan finds it already marked.
 import re
 from collections.abc import Callable, Iterator
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any
 from urllib.parse import quote
-
-import httpx
 
 from depot.forge.base import (
     DetectedRevert,
@@ -27,6 +25,7 @@ from depot.forge.base import (
     Tier,
     TierCounts,
 )
+from depot.forge.github_http import Call, paged
 
 LABEL_REVERTED = "depot:reverted"
 LABEL_INCIDENT = "depot:incident"
@@ -35,7 +34,6 @@ LABEL_NEEDS_JEFF = "depot:needs-jeff"
 REVERT_MARK = "<!-- depot:reverted -->"
 COMMENT_MARK = "<!-- depot -->"  # every Depot comment starts with it (see github.py)
 DEPOT_BRANCH_PREFIX = "depot/"
-PAGE = 100
 NOT_FOUND = 404
 UNPROCESSABLE = 422
 
@@ -46,23 +44,6 @@ _ISSUE_REF = re.compile(
 )
 
 
-class Call(Protocol):
-    """`GitHubForge._call`: one write-token request that raises on an unexpected status."""
-
-    def __call__(  # noqa: PLR0913 - mirrors GitHubForge._call
-        self,
-        method: str,
-        repo: str,
-        path: str,
-        action: str,
-        *,
-        json: dict[str, Any] | None = None,
-        ok_statuses: tuple[int, ...] = (),
-    ) -> httpx.Response:
-        """Make the request; raise `ForgeError` unless the status is fine."""
-        ...
-
-
 def _labels(data: dict[str, Any]) -> set[str]:
     return {label["name"] for label in data.get("labels", [])}
 
@@ -71,10 +52,6 @@ def _is_merged_depot_pr(data: dict[str, Any]) -> bool:
     return bool(data.get("merged_at")) and data["head"]["ref"].startswith(
         DEPOT_BRANCH_PREFIX
     )
-
-
-def _when(stamp: str) -> datetime:
-    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
 def _tier(labels: set[str]) -> Tier:
@@ -91,16 +68,7 @@ class GitHubReverts:
         self._clock = clock
 
     def _paged(self, repo: str, path: str, action: str) -> Iterator[dict[str, Any]]:
-        sep = "&" if "?" in path else "?"
-        page = 1
-        while True:
-            batch: list[dict[str, Any]] = self._call(
-                "GET", repo, f"{path}{sep}per_page={PAGE}&page={page}", action
-            ).json()
-            yield from batch
-            if len(batch) < PAGE:
-                return
-            page += 1
+        return paged(self._call, repo, path, action)
 
     def _default_branch(self, repo: str) -> str:
         branch: str = self._call("GET", repo, "", f"read {repo}").json()[
@@ -113,7 +81,7 @@ class GitHubReverts:
         base = quote(self._default_branch(repo), safe="")
         path = f"/pulls?state=closed&base={base}&sort=updated&direction=desc"
         for pull in self._paged(repo, path, f"list the closed PRs of {repo}"):
-            if _when(pull["updated_at"]) < since:
+            if datetime.fromisoformat(pull["updated_at"]) < since:
                 return
             yield pull
 
@@ -158,7 +126,7 @@ class GitHubReverts:
         """(original PR, revert PR URL) for each merged Revert-button PR."""
         for revert in self._closed_pulls(repo, since):
             merged = revert.get("merged_at")
-            if not merged or _when(merged) < since:
+            if not merged or datetime.fromisoformat(merged) < since:
                 continue
             match = _REVERTS_PR.search(revert.get("body") or "")
             if revert["title"].startswith('Revert "') and match is not None:
@@ -226,7 +194,10 @@ class GitHubReverts:
             tally[tier][key] = tally[tier].get(key, 0) + amount
 
         for pull in self._closed_pulls(repo, since):
-            if not _is_merged_depot_pr(pull) or _when(pull["merged_at"]) < since:
+            if (
+                not _is_merged_depot_pr(pull)
+                or datetime.fromisoformat(pull["merged_at"]) < since
+            ):
                 continue
             labels = _labels(pull)
             tier = _tier(labels)
@@ -252,7 +223,10 @@ class GitHubReverts:
         linked = self._incident_links(repo)
         struck: list[PullRequestRef] = []
         for pull in self._closed_pulls(repo, since):
-            if not _is_merged_depot_pr(pull) or _when(pull["merged_at"]) < since:
+            if (
+                not _is_merged_depot_pr(pull)
+                or datetime.fromisoformat(pull["merged_at"]) < since
+            ):
                 continue
             labels = _labels(pull)
             if _tier(labels) is Tier.T2:
@@ -289,13 +263,18 @@ class GitHubReverts:
             repo, f"/issues/{number}/events", f"read the events of {repo}#{number}"
         )
         escalated = [
-            _when(e["created_at"])
+            datetime.fromisoformat(e["created_at"])
             for e in events
             if e.get("event") == "labeled"
             and e.get("label", {}).get("name") == LABEL_NEEDS_JEFF
         ]
-        since = max(escalated) if escalated else _when(pull["created_at"])
+        since = (
+            max(escalated) if escalated else datetime.fromisoformat(pull["created_at"])
+        )
         commits = self._paged(
             repo, f"/pulls/{number}/commits", f"read the commits of {repo}#{number}"
         )
-        return any(_when(c["commit"]["committer"]["date"]) > since for c in commits)
+        return any(
+            datetime.fromisoformat(c["commit"]["committer"]["date"]) > since
+            for c in commits
+        )
