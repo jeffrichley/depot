@@ -217,6 +217,10 @@ class GitHubDriver:
             },
         )
 
+    def branch_of(self, pr: PullRequestRef) -> str:
+        """The branch the pull request was opened from."""
+        return self._branches[pr]
+
     def open_branch_pr(self, branch: str, title: str) -> PullRequestRef:
         """Open a pull request from `branch` into the default branch."""
         pull = self._checked(
@@ -248,7 +252,7 @@ class GitHubDriver:
 
     def push(self, pr: PullRequestRef, outcome: Outcome = Outcome.PASS) -> str:
         """Commit one more file to the pull request's branch."""
-        branch = self._branches[pr]
+        branch = self.branch_of(pr)
         assert self.write_file(
             branch, f"contract/{uuid.uuid4().hex[:8]}.txt", "x"
         ).is_success
@@ -280,7 +284,7 @@ class GitHubDriver:
 
     def land_conflicting_change(self, pr: PullRequestRef) -> None:
         """Land on the base a different version of the file `pr` adds."""
-        path = f"contract/{self._branches[pr].split('/')[1]}.txt"
+        path = f"contract/{self.branch_of(pr).split('/')[1]}.txt"
         name = f"contract/{uuid.uuid4().hex[:8]}"
         self._branch_from_base(name)
         assert self.write_file(name, path, "base version").is_success
