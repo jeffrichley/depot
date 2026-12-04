@@ -174,15 +174,21 @@ def host_info(
     )
 
 
-def pause_rows(_forge: Forge, _repo: str) -> list[WaitingRow]:
-    """The repo's Pause as a row waiting on Jeff.
-
-    HOOK for ticket #38 (Pause): the Forge verb that reports an open Pause does not
-    exist on this branch yet. When it lands, return one `WaitKind.PAUSE` row with the
-    Pause issue's link and the action that clears it (close the issue). Until then no
-    repo reads as Paused here, so a Pause is not shown or counted by `--exit-code`.
-    """
-    return []
+def pause_rows(forge: Forge, repo: str) -> list[WaitingRow]:
+    """The repo's Pause, if it has one, as a row waiting on Jeff."""
+    url = forge.pause_issue(repo)
+    if url is None:
+        return []
+    return [
+        WaitingRow(
+            kind=WaitKind.PAUSE,
+            repo=repo,
+            ref="paused",
+            title=f"{repo} is Paused: every PR is T2",
+            url=url,
+            action="review the strikes on the issue, then close it to clear the Pause",
+        )
+    ]
 
 
 def _repo_status(

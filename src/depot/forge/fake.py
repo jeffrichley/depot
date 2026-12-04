@@ -2,7 +2,7 @@
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from depot.forge.base import (
@@ -75,6 +75,16 @@ class _Merged:
     mark_comments: int = 0
 
 
+@dataclass
+class _Pause:
+    """One fake Pause issue: open until Jeff closes it, with the PRs it names."""
+
+    number: int
+    repo: str
+    is_open: bool = True
+    strikes: list[PullRequestRef] = field(default_factory=list)
+
+
 class FakeForge:
     """In-memory Forge. Facts are set with `add_repo`; a repo not added has no App."""
 
@@ -120,6 +130,9 @@ class FakeForge:
 
         # Revert counter (ticket #37)
         self._merged: dict[PullRequestRef, _Merged] = {}
+
+        # Pause tripwire (ticket #38)
+        self._pauses: list[_Pause] = []
 
         self._pulls: dict[PullRequestRef, _PullRequest] = {}
         self._tickets: dict[str, list[Ticket]] = {}
@@ -707,6 +720,9 @@ class FakeForge:
 
     def close_issue(self, url: str) -> None:
         """Jeff closes an issue Depot opened."""
+        for pause in self._pauses:
+            if self._issue_url(pause.number) == url:
+                pause.is_open = False
         for host, (number, detail, _) in self._image_broken.items():
             if self._issue_url(number) == url:
                 self._image_broken[host] = (number, detail, False)
@@ -842,3 +858,56 @@ class FakeForge:
             if pr.repo == repo and pr.number in self._pr_escalated
         )
         return found
+
+    # --- Pause tripwire (ticket #38) ---
+
+    def _open_pause(self, repo: str) -> _Pause | None:
+        return next((p for p in self._pauses if p.repo == repo and p.is_open), None)
+
+    def pause_issue(self, repo: str) -> str | None:
+        """The open Pause issue of `repo`, if any."""
+        self._require_installed(repo)
+        pause = self._open_pause(repo)
+        return self._issue_url(pause.number) if pause else None
+
+    def unrecorded_strikes(self, repo: str, since: datetime) -> list[PullRequestRef]:
+        """Struck T0/T1 Depot PRs merged since `since` that no Pause issue names yet."""
+        self._require_installed(repo)
+        named = {pr for p in self._pauses for pr in p.strikes}
+        return [
+            ref
+            for ref, m in self._merged.items()
+            if ref.repo == repo
+            and m.depot
+            and m.tier is not Tier.T2
+            and (m.reverted or m.incident)
+            and m.merged_at >= since
+            and ref not in named
+        ]
+
+    def record_strike(self, repo: str, pr: PullRequestRef, why: str) -> str:  # noqa: ARG002 - the why is GitHub's text
+        """Open the repo's Pause issue, or add `pr` to the open one; once per PR."""
+        self._require_installed(repo)
+        pause = self._open_pause(repo)
+        if pause is None:
+            self._issue_count += 1
+            pause = _Pause(self._issue_count, repo)
+            self._pauses.append(pause)
+        if pr not in pause.strikes:
+            pause.strikes.append(pr)
+        return self._issue_url(pause.number)
+
+    def disarm_merge(self, pr: PullRequestRef) -> None:
+        """Take auto-merge off `pr`; a PR that is not armed is left alone."""
+        self._pulls[pr].armed_sha = None
+
+    # What a test reads back
+
+    def pause_issues_opened(self, repo: str) -> int:
+        """How many Pause issues were ever opened on `repo`."""
+        return sum(p.repo == repo for p in self._pauses)
+
+    def pause_strikes(self, repo: str) -> list[PullRequestRef]:
+        """The PRs named on `repo`'s open Pause issue, in order."""
+        pause = self._open_pause(repo)
+        return list(pause.strikes) if pause else []

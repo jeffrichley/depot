@@ -585,3 +585,37 @@ class Forge(Protocol):
         issues are not here: `image_broken_issue` reports those.
         """
         ...
+
+    # --- Pause tripwire (ticket #38) ---
+
+    def pause_issue(self, repo: str) -> str | None:
+        """The URL of `repo`'s open Pause issue, or None when it is not Paused.
+
+        A repo is Paused exactly while this is not None; closing the issue clears it.
+        """
+        ...
+
+    def unrecorded_strikes(self, repo: str, since: datetime) -> list[PullRequestRef]:
+        """Struck auto-merged (T0/T1) Depot PRs since `since` that no Pause issue names.
+
+        Open or closed, a Pause issue that names a PR has recorded its strike, so
+        closing one clears the Pause without the same strike reopening it. A T2 PR is
+        never a strike.
+        """
+        ...
+
+    def record_strike(self, repo: str, pr: PullRequestRef, why: str) -> str:
+        """Pause `repo` for the strike on `pr` and return the Pause issue's URL.
+
+        Postconditions: a repo has at most one open Pause issue; a strike while one is
+        open comments on it rather than opening another; recording `pr` twice leaves
+        one record, so the strike is never unrecorded; the issue is an Escalation.
+        """
+        ...
+
+    def disarm_merge(self, pr: PullRequestRef) -> None:
+        """Take auto-merge off `pr`.
+
+        Postcondition: `pr` is not armed; one that was never armed is left alone.
+        """
+        ...

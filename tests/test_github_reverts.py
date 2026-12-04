@@ -79,7 +79,7 @@ class ScriptedGitHub:
             )
         if method == "POST":
             self.posts.append((path, json.loads(request.content)))
-            return httpx.Response(201, json={})
+            return httpx.Response(201, json={"html_url": f"https://x{path}/new"})
         return httpx.Response(200, json=self._get(path, request.url.params, page))
 
     def _get(self, path: str, params: Any, page: int) -> Any:  # noqa: ANN401, C901, PLR0911 - a router

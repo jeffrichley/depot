@@ -200,6 +200,20 @@ def test_a_broken_image_waits_on_jeff(world: WatchWorld) -> None:
     assert (row["kind"], row["url"]) == ("image_broken", url)
 
 
+def test_a_paused_repo_waits_on_jeff_until_the_pause_issue_closes(
+    world: WatchWorld,
+) -> None:
+    """An open Pause issue is listed with its link; closing it clears the row."""
+    pr = world.forge.add_merged_pr(REPO, 11)
+    url = world.forge.record_strike(REPO, pr, "reverted")
+
+    [row] = facts(world)["waiting"]
+    world.forge.close_issue(url)
+
+    assert (row["kind"], row["url"]) == ("pause", url)
+    assert facts(world)["waiting"] == []
+
+
 def test_exit_code_is_1_only_when_something_waits_and_asked_for(
     world: WatchWorld,
 ) -> None:

@@ -91,6 +91,8 @@ def fake_world(clock: Callable[[], datetime]) -> World:
             forge.mark_reverted_by_hand(pr)
             if kind == "reverted"
             else forge.mark_incident(pr)
+            if kind == "incident"
+            else None  # "t1": the fake's merged PRs are T1 already
         ),
     )
 
@@ -718,3 +720,48 @@ def test_a_running_ticket_says_when_its_claim_was_made(world: World) -> None:
     running = {t.number: t for t in world.forge.running_tickets(world.repo)}
 
     assert running[number].since is not None
+
+
+# --- Pause tripwire (ticket #38) -------------------------------------------------------
+
+
+def struck_t1_pr(world: World) -> PullRequestRef:
+    """A merged Depot PR, Tier T1 and reverted by hand."""
+    merged, _, _, hand_mark = revert_world(world)
+    pr = merged()
+    hand_mark(pr, "t1")
+    hand_mark(pr, "reverted")
+    return pr
+
+
+def test_a_strike_opens_one_pause_that_closing_clears_for_good(
+    world: World, clock: Callable[[], datetime]
+) -> None:
+    """A struck T1 PR is unrecorded until recorded; closing the issue clears the Pause."""
+    assert world.close_issue
+    since = window_start(clock)
+    assert world.forge.pause_issue(world.repo) is None
+    pr = struck_t1_pr(world)
+    assert pr in world.forge.unrecorded_strikes(world.repo, since)
+
+    url = world.forge.record_strike(world.repo, pr, "reverted")
+
+    assert world.forge.pause_issue(world.repo) == url
+    assert pr not in world.forge.unrecorded_strikes(world.repo, since)
+    world.close_issue(url)
+    assert world.forge.pause_issue(world.repo) is None
+    assert pr not in world.forge.unrecorded_strikes(world.repo, since)
+
+
+def test_a_second_strike_joins_the_open_pause_and_recording_twice_changes_nothing(
+    world: World,
+) -> None:
+    """Strikes while Paused share the one issue, and a repeat record is a no-op."""
+    assert world.close_issue
+    first, second = struck_t1_pr(world), struck_t1_pr(world)
+
+    url = world.forge.record_strike(world.repo, first, "reverted")
+
+    assert world.forge.record_strike(world.repo, second, "reverted") == url
+    assert world.forge.record_strike(world.repo, first, "reverted") == url
+    world.close_issue(url)
