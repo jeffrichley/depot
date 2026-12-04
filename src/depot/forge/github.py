@@ -39,6 +39,7 @@ from depot.forge.base import (
     RepoCounts,
     RunningTicket,
     Scope,
+    Sibling,
     Ticket,
     TicketContext,
     TicketDetail,
@@ -46,6 +47,7 @@ from depot.forge.base import (
     Tier,
     Token,
 )
+from depot.forge.github_resolver import GitHubResolver
 from depot.forge.github_reverts import GitHubReverts
 
 API_URL = "https://api.github.com"
@@ -194,6 +196,7 @@ class GitHubForge:
         self._client = client or httpx.Client(base_url=API_URL, timeout=30)
         self._write_tokens: dict[str, Token] = {}
         self._reverts = GitHubReverts(self._call, clock)
+        self._resolver = GitHubResolver(self._call)
 
     # --- HTTP ---------------------------------------------------------------------
 
@@ -987,6 +990,24 @@ class GitHubForge:
     def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
         """Per-Tier counts of Depot PRs merged since `since`."""
         return self._reverts.revert_counts(repo, since)
+
+    # --- Resolver (ticket #36): the encoding is in `github_resolver` -------------
+
+    def resolve_count(self, pr: PullRequestRef) -> int:
+        """Resolver runs recorded on `pr`, counted from its resolver comments."""
+        return self._resolver.resolve_count(pr)
+
+    def record_resolve(self, pr: PullRequestRef, run_id: str) -> None:
+        """Write one resolver comment for `run_id`."""
+        self._resolver.record_resolve(pr, run_id)
+
+    def mark_resolved(self, pr: PullRequestRef) -> None:
+        """Label `pr` `depot:resolved`."""
+        self._resolver.mark_resolved(pr)
+
+    def conflicting_siblings(self, pr: PullRequestRef) -> list[Sibling]:
+        """PRs merged into `pr`'s base since it was opened, newest first."""
+        return self._resolver.conflicting_siblings(pr)
 
 
 _MODE = re.compile(r"^(?:old mode|new mode|new file mode|deleted file mode) (\d+)$")

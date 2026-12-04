@@ -25,6 +25,7 @@ from depot.forge.base import (
     RepoCounts,
     RunningTicket,
     Scope,
+    Sibling,
     Ticket,
     TicketContext,
     TicketDetail,
@@ -114,6 +115,11 @@ class FakeForge:
         self._update_diffs: dict[PullRequestRef, tuple[FileChange, ...]] = {}
         # Assessor (ticket #30)
         self._contexts: dict[tuple[str, int], TicketContext] = {}
+
+        # Resolver (ticket #36)
+        self._resolves: dict[int, list[str]] = {}
+        self._resolved: set[int] = set()
+        self._siblings: dict[int, list[Sibling]] = {}
 
         # Revert counter (ticket #37)
         self._merged: dict[PullRequestRef, _Merged] = {}
@@ -801,3 +807,49 @@ class FakeForge:
         return RepoCounts(
             repo=repo, window_days=(self._clock() - since).days, by_tier=by_tier
         )
+
+    # --- Resolver (ticket #36) ---
+
+    def resolve_count(self, pr: PullRequestRef) -> int:
+        """How many Resolver runs were recorded on the PR."""
+        return len(self._resolves.get(pr.number, []))
+
+    def record_resolve(self, pr: PullRequestRef, run_id: str) -> None:
+        """Add one resolver comment for `run_id`."""
+        self._resolves.setdefault(pr.number, []).append(run_id)
+
+    def mark_resolved(self, pr: PullRequestRef) -> None:
+        """Mark the PR resolved."""
+        self._resolved.add(pr.number)
+
+    def conflicting_siblings(self, pr: PullRequestRef) -> list[Sibling]:
+        """The siblings scripted for the PR."""
+        return list(self._siblings.get(pr.number, []))
+
+    def script_siblings(self, pr: PullRequestRef, *siblings: Sibling) -> None:
+        """Say which merged PRs the conflict on `pr` comes from."""
+        self._siblings[pr.number] = list(siblings)
+
+    def land_resolution(
+        self, pr: PullRequestRef, head: str, *files: FileChange
+    ) -> None:
+        """A Resolver's force-push lands on the PR: a new head, no conflict, a new diff.
+
+        Without `files` the PR's own diff is unchanged. The required check starts over.
+        """
+        pull = self._pulls[pr]
+        pull.head = head
+        pull.conflicts = False
+        pull.behind = False
+        pull.ci = None
+        if files:
+            old = self._diffs[pr.number]
+            self._diffs[pr.number] = old.model_copy(update={"files": files})
+
+    def resolve_run_ids(self, pr: PullRequestRef) -> list[str]:
+        """The run ids of the Resolver runs recorded on the PR, oldest first."""
+        return list(self._resolves.get(pr.number, []))
+
+    def is_marked_resolved(self, pr: PullRequestRef) -> bool:
+        """True when the PR carries the resolved mark."""
+        return pr.number in self._resolved

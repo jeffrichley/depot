@@ -313,6 +313,18 @@ class TicketContext(BaseModel):
     parent_body: str | None = None
 
 
+# --- Resolver (ticket #36): what a Resolver run is told about the conflict ------------
+
+
+class Sibling(BaseModel):
+    """A pull request merged into the base while another was open: a likely conflict cause."""
+
+    model_config = ConfigDict(frozen=True)
+
+    number: int
+    title: str
+
+
 class Forge(Protocol):
     """Everything Depot asks of a code forge."""
 
@@ -549,4 +561,26 @@ class Forge(Protocol):
         A PR counts as reverted when marked (by Depot or by Jeff) and as an incident
         when it, or an issue linking it, carries the Incident mark.
         """
+        ...
+
+    # --- Resolver (ticket #36) ---
+
+    def resolve_count(self, pr: PullRequestRef) -> int:
+        """How many Resolver runs `pr` has had, counted from the resolver comments."""
+        ...
+
+    def record_resolve(self, pr: PullRequestRef, run_id: str) -> None:
+        """Say a Resolver run `run_id` started on `pr`: one resolver comment, never edited.
+
+        Postcondition: `resolve_count` rises by exactly one, so a crash mid-run still
+        counts and conflicts cannot loop.
+        """
+        ...
+
+    def mark_resolved(self, pr: PullRequestRef) -> None:
+        """Mark `pr` as having been resolved by Depot (the resolved/clean split reads it)."""
+        ...
+
+    def conflicting_siblings(self, pr: PullRequestRef) -> list[Sibling]:
+        """The PRs merged into `pr`'s base since `pr` was opened, newest first."""
         ...

@@ -690,3 +690,29 @@ def test_hand_marks_count_as_a_revert_and_an_incident(
     assert sum(c.incidents for c in after.by_tier.values()) == (
         sum(c.incidents for c in before.by_tier.values()) + 1
     )
+
+
+# --- Resolver (ticket #36) ------------------------------------------------------------
+
+
+def test_each_recorded_resolve_adds_one_to_the_count_and_a_pr_can_be_marked_resolved(
+    world: World,
+) -> None:
+    """The count is read back from the PR, and marking resolved never raises twice."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+    assert world.forge.resolve_count(ref) == 0
+
+    world.forge.record_resolve(ref, "abcd1234")
+    world.forge.record_resolve(ref, "ef567890")
+    world.forge.mark_resolved(ref)
+    world.forge.mark_resolved(ref)
+
+    assert world.forge.resolve_count(ref) == 2
+    assert isinstance(world.forge.conflicting_siblings(ref), list)
