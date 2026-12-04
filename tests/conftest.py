@@ -67,7 +67,7 @@ class FakeDocker:
         self.script(**scenario)
 
     def script(self, **scenario: object) -> None:
-        """Set the scenario: init-line `plugins`/`plugin_errors`, `busy` image refs."""
+        """Set the scenario: init-line `plugins`/`plugin_errors`, `busy` image refs, `guide_missing`."""
         (self.state / "scenario.json").write_text(json.dumps(scenario))
 
 

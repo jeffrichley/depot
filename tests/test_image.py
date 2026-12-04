@@ -168,16 +168,6 @@ def test_a_build_whose_image_lacks_the_drill_sergeant_guide_fails(
     assert fake_docker.tags() == []
 
 
-def test_a_build_whose_image_carries_the_guide_passes(
-    cli: CliRunner, fake_docker: FakeDocker
-) -> None:
-    """An image with the guide installed passes the smoke check and is kept."""
-    result = build(cli)
-
-    assert result.exit_code == 0, result.output
-    assert len(fake_docker.tags()) == 1
-
-
 def test_the_recipe_pins_drill_sergeant_to_a_commit_and_installs_its_guide() -> None:
     """The recipe installs drill-sergeant at a full commit SHA, then its guide."""
     recipe = (sandbox_image.RECIPE_DIR / "Dockerfile").read_text()

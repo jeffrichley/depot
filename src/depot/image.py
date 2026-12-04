@@ -202,9 +202,7 @@ def prune(pin: str | None = None) -> list[str]:
 
 
 def smoke_check(ref: str, claude_code_version: str) -> str | None:
-    """Run the image: `claude --version`, the drill-sergeant guide, then the init line.
-
-    The init line must list the plugin.
+    """Run the image: `claude --version`, the drill-sergeant guide, the plugin in the init line.
 
     Args:
         ref: The image reference, `depot-sandbox:<tag>`.
