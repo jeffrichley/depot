@@ -18,6 +18,7 @@ from depot.forge.base import (
     AppNotInstalledError,
     Claim,
     Forge,
+    PullRequest,
     PullRequestRef,
     RepoCounts,
     Scope,
@@ -44,6 +45,7 @@ class World:
     # Run failure handling: what Jeff does by hand on GitHub.
     close_issue: Callable[[str], None] | None = None  # close an issue by its URL
     clear_escalation: Callable[[int], None] | None = None  # remove needs-jeff
+    close_pr: Callable[[PullRequest], None] | None = None  # close a PR unmerged
     # Revert counter: PRs already merged, and what happens to them afterwards.
     merged_depot_pr: Callable[[], PullRequestRef] | None = None
     merged_other_pr: Callable[[], PullRequestRef] | None = None  # not a Depot PR
@@ -75,6 +77,7 @@ def fake_world(clock: Callable[[], datetime]) -> World:
         new_ticket=new_ticket,
         new_branch=lambda number: f"depot/{number}-{next(counter):08d}",
         close_issue=forge.close_issue,
+        close_pr=forge.close_unmerged,
         clear_escalation=lambda number: forge.remove_needs_jeff(
             "jeffrichley/ok", number
         ),
@@ -140,6 +143,16 @@ def github_close_issue(forge: GitHubForge, url: str) -> None:
         "PATCH",
         f"/repos/{repo}/issues/{number}",
         forge.write_token(repo).value,
+        json={"state": "closed"},
+    ).raise_for_status()
+
+
+def github_close_pr(forge: GitHubForge, pr: PullRequest) -> None:
+    """Close a Depot PR without merging it, as Jeff would (live leg only)."""
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
+        "PATCH",
+        f"/repos/{pr.repo}/pulls/{pr.number}",
+        forge.write_token(pr.repo).value,
         json={"state": "closed"},
     ).raise_for_status()
 
@@ -238,6 +251,7 @@ def github_world(clock: Callable[[], datetime]) -> World:
         new_ticket=lambda: github_new_ticket(forge, repo),
         new_branch=lambda number: github_new_branch(forge, repo, number),
         close_issue=lambda url: github_close_issue(forge, url),
+        close_pr=lambda pr: github_close_pr(forge, pr),
         clear_escalation=lambda number: github_clear_escalation(forge, repo, number),
         merged_depot_pr=lambda: github_merged_pr(
             forge, repo, f"depot/0-{os.urandom(4).hex()}", "feat: a contract change"
@@ -414,6 +428,26 @@ def test_an_opened_pr_is_findable_and_moves_the_ticket_to_review(
 
     assert world.forge.find_open_pr(world.repo, number) == pr
     assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
+
+
+def test_a_ticket_whose_pr_was_closed_unmerged_is_released_back_in_line(
+    world: World,
+) -> None:
+    """Closing the PR unmerged frees its Ticket once, and an open PR frees nothing."""
+    if world.new_branch is None or world.close_pr is None:
+        pytest.skip("this world cannot make branches or close PRs")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: add a thing", "body"
+    )
+    assert number not in world.forge.release_closed_reviews(world.repo)
+
+    world.close_pr(pr)
+
+    assert number in world.forge.release_closed_reviews(world.repo)
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.UNCLAIMED
+    assert number not in world.forge.release_closed_reviews(world.repo)
 
 
 def test_a_pr_can_be_stamped_with_a_tier_twice_and_its_diff_read(world: World) -> None:

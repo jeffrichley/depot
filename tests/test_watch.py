@@ -93,6 +93,33 @@ def test_a_poll_claims_no_more_than_max_concurrency_allows(world: WatchWorld) ->
     assert len(world.forge.pull_requests()) == 1
 
 
+def test_a_ticket_whose_pr_was_closed_unmerged_goes_back_in_line(
+    world: WatchWorld,
+) -> None:
+    """Jeff closes the PR without merging: the next poll runs the Ticket again."""
+    world.add_ticket(1)
+    world.watch()
+    [pr] = world.forge.pull_requests()
+    assert world.state(1) is TicketState.IN_REVIEW
+    world.forge.close_unmerged(pr)
+
+    world.watch()
+
+    assert len(world.runner.requests) == 2
+    assert world.forge.find_open_pr(REPO, 1) is not None
+
+
+def test_a_ticket_with_an_open_pr_stays_in_review(world: WatchWorld) -> None:
+    """Only a closed PR frees its Ticket: an open one keeps it in review."""
+    world.add_ticket(1)
+    world.watch()
+
+    world.watch()
+
+    assert len(world.runner.requests) == 1
+    assert world.state(1) is TicketState.IN_REVIEW
+
+
 def test_a_ticket_already_run_is_not_run_again_on_the_next_poll(
     world: WatchWorld,
 ) -> None:

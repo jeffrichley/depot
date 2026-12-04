@@ -405,6 +405,18 @@ class Forge(Protocol):
         """The open Depot PR for a Ticket, whatever attempt opened it."""
         ...
 
+    def release_closed_reviews(self, repo: str) -> list[int]:
+        """Put back in line every in-review Ticket whose Depot PR was closed unmerged.
+
+        A closed PR leaves its Ticket in review, which the Selector and `depot run` treat
+        as claimed. A Ticket with an open Depot PR, or whose newest Depot PR merged, is
+        left alone.
+
+        Returns:
+            The numbers of the Tickets released.
+        """
+        ...
+
     def attempt_branch(self, number: int, run_id: str) -> str:
         """The branch name an attempt on a Ticket is pushed under."""
         ...

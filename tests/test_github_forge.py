@@ -84,6 +84,11 @@ class FakeGitHub:
         self.graphql_data: dict[str, Any] = {}
         self.diff_text = NEW_FILE_DIFF
         self.head_script: list[str] = []  # the head each next pull read shows
+        self.review_issues: list[int] = []  # open issues labelled in-review
+        self.open_pulls: list[dict[str, Any]] = []
+        self.closed_pulls: list[dict[str, Any]] = []
+        self.unlabelled: list[int] = []
+        self.commented: list[int] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -106,6 +111,21 @@ class FakeGitHub:
             return self.merge_response
         if path.startswith(f"/repos/{REPO}/commits/") and path.endswith("/check-runs"):
             return httpx.Response(200, json={"check_runs": self.check_runs})
+        if path == f"/repos/{REPO}/issues" and request.url.params.get("page") == "1":
+            return httpx.Response(
+                200, json=[{"number": n, "labels": []} for n in self.review_issues]
+            )
+        if path == f"/repos/{REPO}/pulls":
+            state = request.url.params.get("state")
+            return httpx.Response(
+                200, json=self.open_pulls if state == "open" else self.closed_pulls
+            )
+        if path.startswith(f"/repos/{REPO}/issues/") and "/labels/" in path:
+            self.unlabelled.append(int(path.split("/")[5]))
+            return httpx.Response(200, json=[])
+        if path.startswith(f"/repos/{REPO}/issues/") and path.endswith("/comments"):
+            self.commented.append(int(path.split("/")[5]))
+            return httpx.Response(201, json={})
         if path.endswith("/installation"):
             repo = path.removeprefix("/repos/").removesuffix("/installation")
             if repo in self.installed:
@@ -401,6 +421,30 @@ def test_read_diff_fails_closed_when_the_head_keeps_moving(
 
     with pytest.raises(HeadMovedError):
         forge.read_diff(PR)
+
+
+def pull_of(ticket: int, *, merged: bool) -> dict[str, Any]:
+    return {
+        "number": 100 + ticket,
+        "html_url": f"https://github.com/{REPO}/pull/{100 + ticket}",
+        "head": {"ref": f"depot/{ticket}-abcd1234"},
+        "merged_at": "2026-12-03T12:00:00Z" if merged else None,
+    }
+
+
+def test_closed_unmerged_reviews_are_released_and_the_rest_left(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """Only a Ticket whose newest Depot PR closed unmerged and has no open PR is freed."""
+    github.review_issues = [1, 2, 3]
+    github.open_pulls = [pull_of(3, merged=False)]
+    github.closed_pulls = [pull_of(1, merged=False), pull_of(2, merged=True)]
+
+    released = forge.release_closed_reviews(REPO)
+
+    assert released == [1]
+    assert github.unlabelled == [1]
+    assert github.commented == [1]
 
 
 def test_gate_status_is_head_moved_for_another_sha_and_merged_once_merged(

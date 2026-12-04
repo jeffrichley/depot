@@ -100,6 +100,7 @@ class FakeForge:
         self._claims: dict[tuple[str, int], Claim] = {}
         self._claimed_at: dict[tuple[str, int], datetime] = {}
         self._prs: list[PullRequest] = []
+        self._closed_unmerged: set[tuple[str, int]] = set()  # (repo, Ticket)
         self._pr_escalated: set[int] = set()
         self._pr_titles: dict[int, str] = {}
         self._pr_bodies: dict[int, str] = {}
@@ -283,6 +284,27 @@ class FakeForge:
             ),
             None,
         )
+
+    def close_unmerged(self, pr: PullRequest) -> None:
+        """Jeff closes a Depot PR without merging it."""
+        self._prs.remove(pr)
+        ticket = self._ticket_of_branch(pr.branch)
+        if ticket is not None:
+            self._closed_unmerged.add((pr.repo, ticket))
+
+    def release_closed_reviews(self, repo: str) -> list[int]:
+        """Release each in-review Ticket whose PR was closed unmerged and has no open one."""
+        self._require_installed(repo)
+        released = []
+        for closed_repo, number in sorted(self._closed_unmerged):
+            if (
+                closed_repo == repo
+                and self._issue_state(repo, number) is TicketState.IN_REVIEW
+                and self.find_open_pr(repo, number) is None
+            ):
+                self.release_ticket(repo, number, "its PR was closed unmerged")
+                released.append(number)
+        return released
 
     def attempt_branch(self, number: int, run_id: str) -> str:
         """`depot/<n>-<run_id>`."""

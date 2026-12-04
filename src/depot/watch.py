@@ -1,7 +1,8 @@
 """`depot watch`: the daemon loop over the same run path as `depot run`.
 
 One `Daemon` per host, held by a lockfile. Each `poll` re-reads the host config, then
-runs its **steps** in order. The first two are `lane_step` (the Merge lane) and `claim_step`, which selects Tickets and hands
+runs its **steps** in order. The first three are `lane_step` (the Merge lane), `release_step` (Tickets whose PR
+was closed unmerged go back in line) and `claim_step`, which selects Tickets and hands
 each to `run_ticket` on a worker thread, the very function `depot run` calls, so
 claim, guard, failure handling and the PR are never forked.
 
@@ -161,7 +162,7 @@ class Daemon:
         wake: Wake | None = None,
         steps: Sequence[PollStep] | None = None,
     ) -> None:
-        """Wire the daemon; `steps` defaults to `lane_step`, then `claim_step`."""
+        """Wire the daemon; `steps` defaults to `lane_step`, `release_step`, then `claim_step`."""
         self._load_host = load_host
         self._forge = forge
         self._runner = runner
@@ -177,7 +178,9 @@ class Daemon:
         self._lane_busy: dict[str, Future[None]] = {}
         self.on_conflict: ConflictHandler = resolve_conflict  # Resolver (ticket #36)
         self.steps: list[PollStep] = (
-            [self.lane_step, self.claim_step] if steps is None else list(steps)
+            [self.lane_step, self.release_step, self.claim_step]
+            if steps is None
+            else list(steps)
         )
 
     # --- The loop ---
@@ -289,6 +292,21 @@ class Daemon:
         )
         self._runner.reap(run_id)
         return Recovered(repo, number, run_id, in_review=pr is not None)
+
+    # --- The release step ---
+
+    def release_step(self, ctx: PollContext) -> None:
+        """Put Tickets whose PR was closed unmerged back in line, before claims run."""
+        for repo in ctx.host.repos:
+            try:
+                released = ctx.forge.release_closed_reviews(repo)
+            except ForgeError as error:
+                log.error("cannot release closed reviews on %s: %s", repo, error)
+                continue
+            for number in released:
+                log.info(
+                    "%s#%s: its PR was closed unmerged; back in line", repo, number
+                )
 
     # --- The claim step ---
 

@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any
 from urllib.parse import quote
 
@@ -86,6 +87,7 @@ RUNNING_LABEL = "depot:running"
 PROBLEM_STATEMENT = "## Problem Statement"
 # One page per repo: PAGE open ready Tickets, and 50 blockers or dependants of each.
 RELATED_PAGE = 50
+CLOSED_SCAN = 300  # the most recently updated closed PRs `release_closed_reviews` reads
 DIFF_READS = 3  # tries at a diff and head that agree before failing closed
 
 TICKETS_QUERY = """
@@ -502,6 +504,58 @@ class GitHubForge:
             if pr["head"]["ref"].startswith(prefix):
                 return _pull_request(repo, pr)
         return None
+
+    def release_closed_reviews(self, repo: str) -> list[int]:
+        """Drop `depot:in-review` from Tickets whose newest Depot PR closed unmerged."""
+        waiting = {
+            int(issue["number"])
+            for issue in paged(
+                self._call,
+                repo,
+                f"/issues?state=open&labels={quote(LABEL_IN_REVIEW, safe='')}",
+                f"list the in-review Tickets on {repo}",
+            )
+            if "pull_request" not in issue
+        }
+        waiting = {n for n in waiting if self.find_open_pr(repo, n) is None}
+        released: list[int] = []
+        if not waiting:
+            return released
+        closed = paged(
+            self._call,
+            repo,
+            "/pulls?state=closed&sort=updated&direction=desc",
+            f"list the closed PRs of {repo}",
+        )
+        for pull in islice(closed, CLOSED_SCAN):
+            number = _ticket_of_branch(pull["head"]["ref"])
+            if number not in waiting:
+                continue
+            waiting.discard(number)  # the newest PR of a Ticket decides
+            if pull.get("merged_at"):
+                continue  # merged: `Closes #n` closes the Ticket
+            self._unreview(repo, number)
+            released.append(number)
+        return released
+
+    def _unreview(self, repo: str, number: int) -> None:
+        self._call(
+            "DELETE",
+            repo,
+            f"/issues/{number}/labels/{quote(LABEL_IN_REVIEW, safe='')}",
+            f"unlabel {repo}#{number}",
+            ok_statuses=(404,),
+        )
+        self._call(
+            "POST",
+            repo,
+            f"/issues/{number}/comments",
+            f"comment on {repo}#{number}",
+            json={
+                "body": f"{COMMENT_MARK}\n{END_MARK}\nIts PR was closed without "
+                "merging, so this Ticket is back in line."
+            },
+        )
 
     def attempt_branch(self, number: int, run_id: str) -> str:
         """`depot/<n>-<run_id>`."""
