@@ -9,12 +9,19 @@ from depot.bar import (
     classify_file,
     classify_path,
     decide,
+    decision_record,
     find_suppressions,
     glob_match,
     render_why,
 )
 from depot.config import RepoConfig, parse_repo_config
-from depot.forge.base import FileChange, PullRequestDiff, PullRequestRef, Tier
+from depot.forge.base import (
+    DecidingPath,
+    FileChange,
+    PullRequestDiff,
+    PullRequestRef,
+    Tier,
+)
 
 PR = PullRequestRef(repo="o/r", number=1)
 CONFIG = RepoConfig()
@@ -228,3 +235,50 @@ def test_the_why_comment_names_tier_each_file_rule_and_image() -> None:
     assert "`justfile` | protected" in text
     assert "`a.md`" in text
     assert "tag-123" in text
+
+
+class _Clears:
+    def assess(self, pr: object, diff: object) -> Assessment:  # noqa: ARG002 - the seam's signature
+        return Assessment(Tier.T1, ("cleared",))
+
+
+def test_auto_merge_false_still_asks_the_assessor_and_records_its_tier() -> None:
+    """Observe first: the PR is T2 by the brake, and the Assessor's own T1 is kept."""
+    diff = PullRequestDiff(
+        head_sha="h", files=(change("src/a.py", "@@\n+a"),)
+    )
+
+    decision = decide(
+        PR,
+        diff,
+        parse_repo_config("auto_merge = false"),
+        ticket_edited=False,
+        assessor=_Clears(),
+    )
+
+    assert decision.tier is Tier.T2
+    assert decision.path is DecidingPath.AUTO_MERGE_OFF
+    assert decision_record(decision, "tag", "h").assessed_tier is Tier.T1
+
+
+def test_a_verdict_the_assessor_never_gave_records_no_assessed_tier() -> None:
+    """A Protected path, a docs PR and a fail-closed run have no verdict to compare."""
+    off = parse_repo_config("auto_merge = false")
+
+    class Refuses:
+        def assess(self, pr: object, diff: object) -> Assessment:
+            raise AssertionError("must not be asked")
+
+    for files, config, assessor in [
+        ((change("justfile", "@@\n+a"),), off, Refuses()),
+        ((change("README.md", "@@\n+a"),), off, Refuses()),
+        ((change("src/a.py", "@@\n+a"),), CONFIG, NoAssessor()),
+    ]:
+        decision = decide(
+            PR,
+            PullRequestDiff(head_sha="h", files=files),
+            config,
+            ticket_edited=False,
+            assessor=assessor,  # type: ignore[arg-type]  # a test double with the same method
+        )
+        assert decision_record(decision, "tag", "h").assessed_tier is None
