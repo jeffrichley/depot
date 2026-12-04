@@ -37,5 +37,5 @@ Jeff's rules the **Assessor** follows to decide T1 or T2.
 _Avoid_: prompt, policy
 
 **Escalation**:
-Routing a pull request to Jeff: the `needs-jeff` label plus a notification.
+Routing a **Ticket** or a pull request to Jeff: the `depot:needs-jeff` label plus a notification.
 _Avoid_: handoff, flagging
