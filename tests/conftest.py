@@ -1,6 +1,11 @@
+import json
 import os
+import shutil
+import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -18,6 +23,54 @@ os.environ["COLUMNS"] = "100"
 def cli() -> CliRunner:
     """The runner every CLI test drives `depot` through."""
     return CliRunner()
+
+
+@dataclass
+class FakeDocker:
+    """The stand-in `docker` on PATH, and what it saw."""
+
+    state: Path
+    depot_state: Path
+
+    def images(self) -> dict[str, dict[str, object]]:
+        """The images it holds, by reference."""
+        path = self.state / "images.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def tags(self) -> list[str]:
+        """The tags of the `depot-sandbox` images it holds."""
+        return [ref.split(":", 1)[1] for ref in self.images()]
+
+    def docker_configs(self) -> set[str | None]:
+        """The DOCKER_CONFIG each docker call ran with."""
+        calls = json.loads((self.state / "calls.json").read_text())
+        return {call["docker_config"] for call in calls}
+
+    def script_init_line(self, **scenario: object) -> None:
+        """Make the next smoke checks print an init line with this plugin scenario."""
+        (self.state / "scenario.json").write_text(json.dumps(scenario))
+
+
+@pytest.fixture
+def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
+    """A fake `docker` first on PATH, with Depot's state folder under tmp_path."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "docker"
+    source = Path(__file__).with_name("fake_docker.py").read_text()
+    script.write_text(f"#!{sys.executable}\n{source}")
+    script.chmod(0o755)
+    state = tmp_path / "docker-state"
+    state.mkdir()
+    depot_state = tmp_path / "xdg-state"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DOCKER_STATE", str(state))
+    monkeypatch.setenv("XDG_STATE_HOME", str(depot_state))
+    # Set to something wrong, so a call that runs with the right one proves Depot set it.
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "not-depots"))
+    monkeypatch.setenv("DOCKER_HOST", "unix:///fake")
+    assert shutil.which("docker") == str(script)
+    return FakeDocker(state=state, depot_state=depot_state)
 
 
 @pytest.fixture

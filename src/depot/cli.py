@@ -1,6 +1,7 @@
 """The `depot` command line, always run as `uv run depot <cmd>`."""
 
 import json
+from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -10,6 +11,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from depot import image as sandbox_image
 from depot.check import Services, exit_code, run_checks
 from depot.config import (
     ConfigError,
@@ -18,10 +20,13 @@ from depot.config import (
     resolve_config_path,
 )
 from depot.forge.github import GitHubForge
+from depot.selector import build_plan
 
 INVALID_EXIT = 2  # exit code for an invalid config, per the 0/1/2 convention
 
 app = typer.Typer(no_args_is_help=True, rich_markup_mode="rich")
+image_app = typer.Typer(no_args_is_help=True, help="The sandbox image.")
+app.add_typer(image_app, name="image")
 
 
 def _version_callback(show: bool) -> None:
@@ -97,3 +102,100 @@ def check(
         if not as_json:
             typer.echo("error: " + "; ".join(details), err=True)
     raise typer.Exit(code)
+
+
+# --- depot plan ---------------------------------------------------------------------
+
+
+@app.command()
+def plan(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine output.")] = False,
+) -> None:
+    """Show which Tickets the next poll would claim, in order, and why others wait.
+
+    Exit 0 on a plan, 2 when the host config is invalid.
+    """
+    try:
+        host = load_host_config(resolve_config_path(config))
+        services = _services(ctx)
+    except ConfigError as error:
+        if as_json:
+            typer.echo(json.dumps({"ok": False, "error": str(error)}))
+        else:
+            typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+
+    result = build_plan(host, services.forge)
+    if as_json:
+        typer.echo(result.model_dump_json())
+        return
+    table = Table("order", "repo", "ticket", "title", "outcome")
+    for order, pick in enumerate(result.claims, start=1):
+        table.add_row(str(order), pick.repo, f"#{pick.number}", pick.title, "claim")
+    for skip in result.skipped:
+        table.add_row("", skip.repo, f"#{skip.number}", skip.title, skip.reason.value)
+    for repo_skip in result.repos_skipped:
+        table.add_row("", repo_skip.repo, "", repo_skip.detail, repo_skip.reason.value)
+    Console().print(table)
+    typer.echo(f"free slots: {result.free_slots}")
+
+
+@image_app.command("build")
+def image_build(
+    claude_code_version: str | None = typer.Option(
+        None, help="Claude Code version to install. Default: the newest."
+    ),
+    plugin_version: str | None = typer.Option(
+        None, help="Pocock plugin version to record. Default: the newest."
+    ),
+    pin: str | None = typer.Option(
+        None, help="The image_pin tag; kept when old images are removed."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+) -> None:
+    """Build the sandbox image, smoke check it and keep the last 3."""
+    try:
+        result = sandbox_image.build_image(claude_code_version, plugin_version, pin)
+    except sandbox_image.ImageError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    **asdict(result.image),
+                    "built": result.built,
+                    "removed": result.removed,
+                }
+            )
+        )
+    else:
+        verb = "built" if result.built else "already built"
+        typer.echo(f"{verb} {sandbox_image.REPOSITORY}:{result.image.tag}")
+
+
+@image_app.command("list")
+def image_list(
+    as_json: bool = typer.Option(False, "--json", help="Print the images as JSON."),
+) -> None:
+    """List the sandbox images on this host, newest first."""
+    sandbox_image.prepare_docker_env()
+    try:
+        images = sandbox_image.list_images()
+    except sandbox_image.ImageError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(json.dumps([asdict(image) for image in images]))
+        return
+    table = Table("Tag", "Claude Code", "Plugin", "Created")
+    for image in images:
+        table.add_row(
+            image.tag, image.claude_code_version, image.plugin_version, image.created
+        )
+    Console().print(table)

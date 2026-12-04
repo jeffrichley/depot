@@ -72,9 +72,11 @@ class FakeGitHub:
         self.merge_bodies: list[dict[str, Any]] = []
         self.update_bodies: list[dict[str, Any]] = []
 
+        self.graphql_data: dict[str, Any] = {}
+
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path == "/graphql":
+        if path == "/graphql" and b"enablePullRequestAutoMerge" in request.content:
             self.graphql_bodies.append(json.loads(request.content))
             return httpx.Response(200, json={"errors": self.graphql_errors})
         if path == f"/repos/{REPO}/pulls/5":
@@ -106,6 +108,8 @@ class FakeGitHub:
                     "repositories": [{"name": n} for n in body["repositories"]],
                 },
             )
+        if path == "/graphql":
+            return httpx.Response(200, json={"data": self.graphql_data})
         if path.endswith("/contents/depot.toml"):
             if self.depot_toml is None:
                 return httpx.Response(404, json={"message": "Not Found"})
@@ -453,3 +457,138 @@ def test_update_branch_reports_a_conflict_apart_from_a_moved_head(
     )
     with pytest.raises(HeadMovedError):
         forge.update_branch(PR)
+
+
+def label_nodes(*names: str) -> dict[str, Any]:
+    return {"nodes": [{"name": n} for n in names]}
+
+
+def issue(number: int, **overrides: Any) -> dict[str, Any]:
+    node: dict[str, Any] = {
+        "number": number,
+        "title": f"Ticket {number}",
+        "body": "Build it.",
+        "createdAt": "2026-12-01T00:00:00Z",
+        "labels": label_nodes("ready-for-agent"),
+        "subIssues": {"totalCount": 0},
+        "blockedBy": {"nodes": []},
+        "blocking": {"nodes": []},
+        "parent": None,
+    }
+    node.update(overrides)
+    return node
+
+
+def test_list_tickets_hides_depot_labels_behind_the_claimed_fact(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A `depot:` label means claimed and never appears among the Ticket's labels."""
+    github.graphql_data = {
+        "repository": {
+            "issues": {
+                "nodes": [
+                    issue(1, labels=label_nodes("ready-for-agent", "bug", "docs")),
+                    issue(2, labels=label_nodes("ready-for-agent", "depot:running")),
+                ]
+            }
+        }
+    }
+
+    tickets = {t.number: t for t in forge.list_tickets(REPO)}
+
+    assert tickets[1].is_bug
+    assert tickets[1].labels == ("ready-for-agent", "bug", "docs")
+    assert not tickets[1].claimed
+    assert tickets[2].claimed
+    assert tickets[2].labels == ("ready-for-agent",)
+
+
+def test_list_tickets_reads_blockers_by_completion(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """Only a blocker closed as completed counts as done; other closes do not."""
+    blockers = {
+        "nodes": [
+            {"number": 5, "state": "CLOSED", "stateReason": "COMPLETED"},
+            {"number": 6, "state": "CLOSED", "stateReason": "NOT_PLANNED"},
+            {"number": 7, "state": "OPEN", "stateReason": None},
+        ]
+    }
+    github.graphql_data = {
+        "repository": {"issues": {"nodes": [issue(1, blockedBy=blockers)]}}
+    }
+
+    (ticket,) = forge.list_tickets(REPO)
+
+    assert ticket.blockers_completed == (True, False, False)
+
+
+def test_list_tickets_marks_unreadable_blockers_as_none(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """A Ticket whose blockers came back null is None, never an empty list."""
+    github.graphql_data = {
+        "repository": {"issues": {"nodes": [issue(1, blockedBy=None)]}}
+    }
+
+    (ticket,) = forge.list_tickets(REPO)
+
+    assert ticket.blockers_completed is None
+
+
+def test_list_tickets_reads_spec_markers_unblocks_and_parent_work(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """Sub-issues, the Problem Statement heading, open dependants and parent work."""
+    parent = {
+        "number": 9,
+        "subIssues": {
+            "nodes": [
+                {
+                    "number": 1,
+                    "state": "OPEN",
+                    "stateReason": None,
+                    "labels": label_nodes("ready-for-agent"),
+                },
+                {
+                    "number": 2,
+                    "state": "CLOSED",
+                    "stateReason": "COMPLETED",
+                    "labels": label_nodes(),
+                },
+            ]
+        },
+    }
+    dependants = {
+        "nodes": [
+            {"number": 3, "state": "OPEN", "labels": label_nodes("ready-for-agent")},
+            {"number": 4, "state": "OPEN", "labels": label_nodes("needs-info")},
+            {"number": 8, "state": "CLOSED", "labels": label_nodes("ready-for-agent")},
+        ]
+    }
+    github.graphql_data = {
+        "repository": {
+            "issues": {
+                "nodes": [
+                    issue(1, parent=parent, blocking=dependants),
+                    issue(2, subIssues={"totalCount": 2}),
+                    issue(3, body="## Problem Statement\nwhy"),
+                ]
+            }
+        }
+    }
+
+    tickets = {t.number: t for t in forge.list_tickets(REPO)}
+
+    assert tickets[1].parent_has_work
+    assert tickets[1].unblocks == 1
+    assert tickets[2].has_sub_issues
+    assert tickets[3].has_problem_statement
+    assert not tickets[3].parent_has_work
+
+
+def test_count_running_reads_the_total(forge: GitHubForge, github: FakeGitHub) -> None:
+    """The running count is the open issues Depot holds as running."""
+    github.graphql_data = {"repository": {"issues": {"totalCount": 3}}}
+
+    assert forge.count_running(REPO) == 3

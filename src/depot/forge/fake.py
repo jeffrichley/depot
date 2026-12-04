@@ -12,6 +12,7 @@ from depot.forge.base import (
     HeadMovedError,
     PullRequestRef,
     Scope,
+    Ticket,
     Token,
 )
 
@@ -48,6 +49,8 @@ class FakeForge:
         self._gate_problems: dict[str, tuple[str, ...]] = {}
         self._minted = 0
         self._pulls: dict[PullRequestRef, _PullRequest] = {}
+        self._tickets: dict[str, list[Ticket]] = {}
+        self._running: dict[str, int] = {}
 
     def add_repo(
         self,
@@ -171,3 +174,53 @@ class FakeForge:
             )
         pull.armed_sha = sha
         self._settle(pr)
+
+    # --- Ticket facts ---
+
+    def add_ticket(  # noqa: PLR0913 - one keyword per fact a test may set
+        self,
+        repo: str,
+        number: int,
+        title: str = "A Ticket",
+        *,
+        created_at: datetime | None = None,
+        bug: bool = False,
+        labels: tuple[str, ...] = (),
+        claimed: bool = False,
+        sub_issues: bool = False,
+        problem_statement: bool = False,
+        blockers: tuple[bool, ...] | None = (),
+        parent_has_work: bool = False,
+        unblocks: int = 0,
+    ) -> None:
+        """Add an open ready Ticket to `repo` with the given facts."""
+        self._require_installed(repo)
+        self._tickets.setdefault(repo, []).append(
+            Ticket(
+                number=number,
+                title=title,
+                created_at=created_at or self._clock(),
+                is_bug=bug,
+                labels=labels,
+                claimed=claimed,
+                has_sub_issues=sub_issues,
+                has_problem_statement=problem_statement,
+                blockers_completed=blockers,
+                parent_has_work=parent_has_work,
+                unblocks=unblocks,
+            )
+        )
+
+    def set_running(self, repo: str, count: int) -> None:
+        """Say `count` Tickets in `repo` are running."""
+        self._running[repo] = count
+
+    def list_tickets(self, repo: str) -> list[Ticket]:
+        """The Tickets added to `repo`."""
+        self._require_installed(repo)
+        return list(self._tickets.get(repo, []))
+
+    def count_running(self, repo: str) -> int:
+        """The running count set for `repo`."""
+        self._require_installed(repo)
+        return self._running.get(repo, 0)

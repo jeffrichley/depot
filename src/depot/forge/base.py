@@ -89,6 +89,31 @@ class GateStatus(StrEnum):
     MERGED = "merged"
 
 
+class Ticket(BaseModel):
+    """The facts about one ready Ticket that the Selector orders and filters by.
+
+    The adapter hides every encoding: `claimed` means Depot already holds a state on
+    it, `labels` are the user's own labels, and the rest are plain domain facts.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    number: int
+    title: str
+    created_at: datetime
+    is_bug: bool = False
+    labels: tuple[str, ...] = ()
+    claimed: bool = False
+    has_sub_issues: bool = False
+    has_problem_statement: bool = False
+    # One flag per native blocker: closed as completed. None: they could not be read.
+    blockers_completed: tuple[bool, ...] | None = ()
+    # The parent spec already has merged or running work.
+    parent_has_work: bool = False
+    # How many open Tickets finishing this one would unblock.
+    unblocks: int = 0
+
+
 class Forge(Protocol):
     """Everything Depot asks of a code forge."""
 
@@ -149,4 +174,14 @@ class Forge(Protocol):
         Raises:
             HeadMovedError: the head is not `sha`.
         """
+        ...
+
+    # --- Ticket facts (the Selector's inputs) ---
+
+    def list_tickets(self, repo: str) -> list[Ticket]:
+        """Every open ready Ticket in `repo`, with the facts ordering needs."""
+        ...
+
+    def count_running(self, repo: str) -> int:
+        """How many Tickets in `repo` Depot is running right now."""
         ...

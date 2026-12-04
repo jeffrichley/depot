@@ -34,6 +34,7 @@ class World:
 def fake_world(clock: Callable[[], datetime]) -> World:
     forge = FakeForge(clock)
     forge.add_repo("jeffrichley/ok", depot_toml=VALID_DEPOT_TOML)
+    forge.add_ticket("jeffrichley/ok", 1, "Ready", labels=("ready-for-agent", "docs"))
     forge.add_repo("jeffrichley/no-toml")
     forge.add_repo("jeffrichley/bad-gate", gate_problems=("strict checks are off",))
     return World(
@@ -133,3 +134,16 @@ def test_remote_url_points_at_the_repo_for_each_scope(world: World) -> None:
     assert read.endswith(f"/{world.repo}.git")
     assert write.endswith(f"/{world.repo}.git")
     assert read != write
+
+
+def test_listed_tickets_carry_facts_but_no_depot_state_label(world: World) -> None:
+    """Every listed Ticket has a number and title, and no `depot:` label leaks out."""
+    tickets = world.forge.list_tickets(world.repo)
+
+    assert all(t.number > 0 and t.title for t in tickets)
+    assert not any(label.startswith("depot:") for t in tickets for label in t.labels)
+
+
+def test_running_count_is_never_negative(world: World) -> None:
+    """The number of Tickets Depot is running is a count."""
+    assert world.forge.count_running(world.repo) >= 0

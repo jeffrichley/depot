@@ -24,6 +24,7 @@ from depot.forge.base import (
     HeadMovedError,
     PullRequestRef,
     Scope,
+    Ticket,
     Token,
 )
 
@@ -45,6 +46,93 @@ mutation($id: ID!, $sha: GitObjectID!) {
   }) { pullRequest { number } }
 }
 """
+
+# Depot's own label encoding; none of it leaves this module.
+READY_LABEL = "ready-for-agent"
+STATE_LABEL_PREFIX = "depot:"
+RUNNING_LABEL = "depot:running"
+PROBLEM_STATEMENT = "## Problem Statement"
+# One page per repo: 100 open ready Tickets, and 50 blockers or dependants of each.
+PAGE = 100
+RELATED_PAGE = 50
+
+TICKETS_QUERY = """
+query($owner: String!, $name: String!, $ready: [String!], $page: Int!, $related: Int!) {
+  repository(owner: $owner, name: $name) {
+    issues(first: $page, states: OPEN, labels: $ready) {
+      nodes {
+        number title body createdAt
+        labels(first: 50) { nodes { name } }
+        subIssues(first: 1) { totalCount }
+        blockedBy(first: $related) { nodes { number state stateReason } }
+        blocking(first: $related) { nodes { number state labels(first: 50) { nodes { name } } } }
+        parent {
+          number
+          subIssues(first: $page) {
+            nodes { number state stateReason labels(first: 50) { nodes { name } } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+RUNNING_QUERY = """
+query($owner: String!, $name: String!, $running: [String!]) {
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN, labels: $running) { totalCount }
+  }
+}
+"""
+
+
+def _label_names(node: dict[str, Any]) -> list[str]:
+    return [label["name"] for label in node["labels"]["nodes"]]
+
+
+def _parent_has_work(parent: dict[str, Any] | None, number: int) -> bool:
+    """A sibling under the parent merged (closed as completed) or is in flight."""
+    if parent is None:
+        return False
+    return any(
+        sibling["number"] != number
+        and (
+            (sibling["state"] == "CLOSED" and sibling["stateReason"] == "COMPLETED")
+            or any(
+                name.startswith(STATE_LABEL_PREFIX) for name in _label_names(sibling)
+            )
+        )
+        for sibling in parent["subIssues"]["nodes"]
+    )
+
+
+def _ticket(node: dict[str, Any]) -> Ticket:
+    names = _label_names(node)
+    blocked_by = node["blockedBy"]
+    return Ticket(
+        number=node["number"],
+        title=node["title"],
+        created_at=datetime.fromisoformat(node["createdAt"]),
+        is_bug="bug" in names,
+        labels=tuple(n for n in names if not n.startswith(STATE_LABEL_PREFIX)),
+        claimed=any(n.startswith(STATE_LABEL_PREFIX) for n in names),
+        has_sub_issues=node["subIssues"]["totalCount"] > 0,
+        has_problem_statement=PROBLEM_STATEMENT in (node["body"] or ""),
+        blockers_completed=(
+            None
+            if blocked_by is None
+            else tuple(
+                b["state"] == "CLOSED" and b["stateReason"] == "COMPLETED"
+                for b in blocked_by["nodes"]
+            )
+        ),
+        parent_has_work=_parent_has_work(node["parent"], node["number"]),
+        unblocks=sum(
+            1
+            for d in node["blocking"]["nodes"]
+            if d["state"] == "OPEN" and READY_LABEL in _label_names(d)
+        ),
+    )
 
 
 class GitHubForge:
@@ -201,6 +289,42 @@ class GitHubForge:
             if ruleset.get("bypass_actors"):
                 problems.append(f"ruleset {ruleset['name']!r} has bypass actors")
         return GateReport(problems=tuple(problems))
+
+    # --- Ticket facts ---------------------------------------------------------------
+
+    def _graphql(
+        self, repo: str, query: str, variables: dict[str, Any]
+    ) -> dict[str, Any]:
+        owner, name = repo.split("/")
+        response = self._request(
+            "POST",
+            "/graphql",
+            self.write_token(repo).value,
+            json={
+                "query": query,
+                "variables": {"owner": owner, "name": name} | variables,
+            },
+        )
+        _ok(response, f"query {repo}")
+        body = response.json()
+        if body.get("errors") and not body.get("data"):
+            raise ForgeError(f"GitHub could not query {repo}: {body['errors']}")
+        repository: dict[str, Any] = body["data"]["repository"]
+        return repository
+
+    def list_tickets(self, repo: str) -> list[Ticket]:
+        """Open `ready-for-agent` issues with the facts the Selector orders by."""
+        data = self._graphql(
+            repo,
+            TICKETS_QUERY,
+            {"ready": [READY_LABEL], "page": PAGE, "related": RELATED_PAGE},
+        )
+        return [_ticket(node) for node in data["issues"]["nodes"]]
+
+    def count_running(self, repo: str) -> int:
+        """Open issues carrying the running label."""
+        data = self._graphql(repo, RUNNING_QUERY, {"running": [RUNNING_LABEL]})
+        return int(data["issues"]["totalCount"])
 
     def remote_url(self, repo: str, scope: Scope) -> str:
         """An HTTPS remote carrying the sandbox token (READ) or write token (WRITE)."""
