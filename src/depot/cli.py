@@ -1,8 +1,12 @@
 """The `depot` command line, always run as `uv run depot <cmd>`."""
 
+import contextlib
 import json
+import logging
 import re
 import socket
+import threading
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -27,6 +31,7 @@ from depot.forge.github import GitHubForge
 from depot.hoststate import FileHostState
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
+from depot.watch import AlreadyWatchingError, Daemon, HostLock, default_lock_path
 
 INVALID_EXIT = 2  # exit code for an invalid config, per the 0/1/2 convention
 
@@ -264,3 +269,75 @@ def run(
         raise typer.Exit(1)
     typer.echo(f"escalated {repo}#{number}: {report.detail}", err=True)
     raise typer.Exit(1)
+
+
+# --- depot watch (ticket #34) -----------------------------------------------------------
+
+
+@app.command()
+def watch(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+    polls: Annotated[
+        int | None,
+        typer.Option(
+            "--polls", min=1, help="Stop after this many polls (default: never)."
+        ),
+    ] = None,
+) -> None:
+    """Run the daemon: poll the Watch list, claim Tickets and run them in the background.
+
+    One per host. Re-reads the host config every poll. Exit 0 on a clean stop, 1 when
+    another watcher holds the host lock, 2 when the host config is invalid at startup.
+    """
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    path = resolve_config_path(config)
+    try:
+        load_host_config(path)  # fail at startup on a typo; later polls just skip
+        services = _services(ctx)
+    except ConfigError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+    try:
+        lock = HostLock(services.lock_path or default_lock_path())
+        with lock:
+            daemon = Daemon(
+                load_host=lambda: load_host_config(path),
+                forge=services.forge,
+                runner=services.runner or WaystationRunner(),
+                host_name=services.host_name or socket.gethostname(),
+                host_state=services.host_state or FileHostState(),
+                clock=services.clock or _real_clock,
+                executor=services.executor,
+                wake=services.wake,
+            )
+            stop = threading.Event()
+            interval = _interval_reader(path)
+            try:
+                daemon.serve(stop, interval, max_polls=polls)
+            except KeyboardInterrupt:
+                typer.echo("stopping: waiting for running Tickets to finish", err=True)
+            finally:
+                stop.set()
+                daemon.shutdown()
+    except AlreadyWatchingError as error:
+        typer.echo(f"refused: {error}", err=True)
+        raise typer.Exit(1) from error
+
+
+def _interval_reader(path: Path) -> Callable[[], float]:
+    """The current `poll_interval`, re-read each time; the last good one if unreadable."""
+    last = 60.0
+
+    def read() -> float:
+        nonlocal last
+        with contextlib.suppress(ConfigError):
+            last = float(load_host_config(path).poll_interval)
+        return last
+
+    return read
