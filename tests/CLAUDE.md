@@ -22,3 +22,5 @@ neighbours mocked or faked, then integration on top**.
   `monkeypatch`.
 - **Every spec line gets a test, the "unchanged" lines too.** A test covers what its
   name says, and its name is its docstring.
+- **Report test gaming upstream.** A bad test or test gaming found here also gets a ticket on
+  `jeffrichley/pytest-drill-sergeant` (handbook `testing.md`, "Report test gaming upstream").
