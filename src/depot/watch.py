@@ -37,7 +37,8 @@ from depot.forge.base import (
     TicketState,
 )
 from depot.hoststate import HostState
-from depot.lane import ConflictHandler, MergeLane, escalate_conflict
+from depot.lane import ConflictHandler, MergeLane
+from depot.resolver import resolve_conflict
 from depot.runner.base import Runner, RunnerError
 from depot.selector import build_plan
 
@@ -176,7 +177,7 @@ class Daemon:
         self._recovered = False
         # Merge lane (ticket #35): at most one advance per repo at a time.
         self._lane_busy: dict[str, Future[None]] = {}
-        self.on_conflict: ConflictHandler = escalate_conflict  # ticket #36 swaps this
+        self.on_conflict: ConflictHandler = resolve_conflict  # Resolver (ticket #36)
         self.steps: list[PollStep] = (
             [self.lane_step, self.claim_step] if steps is None else list(steps)
         )

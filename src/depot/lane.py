@@ -3,8 +3,9 @@
 The lane is rebuilt from the Forge on every poll (`Forge.lane_queue`), so a restart
 resumes the same head. `MergeLane.advance` moves the head one step per poll:
 
-1. behind its base: update the branch (a conflict goes to `on_conflict`, the seam for
-   the Resolver, ticket #36; until then it escalates);
+1. behind its base: update the branch (a conflict goes to `on_conflict`, the seam the
+   Resolver fills, `depot.resolver`; `escalate_conflict` is the handler that just
+   escalates);
 2. the required check red: escalate; unfinished: wait;
 3. green on a head the Bar did not classify: **re-stamp** the Tier to this head if the
    PR's own diff is byte-identical to the classified one, otherwise **re-assess** it
@@ -59,16 +60,21 @@ def stamp_needed(known: Classification | None, diff: PullRequestDiff) -> Stamp:
     return Stamp.REASSESS
 
 
-ConflictHandler = Callable[[Forge, LanePR], None]
+ConflictHandler = Callable[[Forge, Runner, HostConfig, LanePR], None]
 
 
-def escalate_conflict(forge: Forge, head: LanePR) -> None:
-    """Until the Resolver lands (ticket #36), a conflicting lane head goes to Jeff."""
+def escalate_conflict(
+    forge: Forge,
+    runner: Runner,  # noqa: ARG001 - the handler seam passes what a Resolver needs
+    host: HostConfig,  # noqa: ARG001 - likewise
+    head: LanePR,
+) -> None:
+    """The handler that does not resolve: a conflicting lane head goes to Jeff."""
     forge.set_tier(
         head.ref,
         Tier.T2,
         "Updating this PR from its base hit a merge conflict, and nothing resolves "
-        "conflicts yet. Resolve it by hand.",
+        "conflicts here. Resolve it by hand.",
     )
 
 
@@ -103,7 +109,7 @@ class MergeLane:
         try:
             self.forge.update_branch(head.ref)
         except BranchConflictError:
-            self.on_conflict(self.forge, head)
+            self.on_conflict(self.forge, self.runner, self.host, head)
         except HeadMovedError:
             log.info("%s#%s moved during update-branch", head.ref.repo, head.ref.number)
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from depot.config import HostConfig
 from depot.forge.base import (
     Classification,
     FileChange,
@@ -20,7 +21,7 @@ from depot.forge.base import (
     TicketState,
     Tier,
 )
-from depot.lane import Stamp, stamp_needed
+from depot.lane import MergeLane, Stamp, escalate_conflict, stamp_needed
 from watch_world import REPO, WatchWorld, make_watch_world
 
 DOCS = FileChange(path="docs/a.md", additions=1, patch="@@\n+a")
@@ -166,20 +167,25 @@ def test_a_reassessment_that_says_t2_takes_the_pr_out_of_the_lane(
     assert world.forge.merged_prs(REPO) == []
 
 
-def test_a_conflict_at_update_branch_escalates_until_the_resolver_exists(
-    world: WatchWorld,
-) -> None:
-    """The conflict seam: today the PR goes to Jeff as T2 and leaves the lane."""
+def test_a_conflict_goes_to_the_lanes_conflict_handler(world: WatchWorld) -> None:
+    """The seam: with the escalating handler, a conflicting head goes to Jeff as T2."""
     [pr] = open_prs(world, DOCS)
     world.forge.advance_base(REPO)
     world.forge.script_conflict(pr)
+    [queued] = world.forge.lane_queue(REPO)
 
-    world.watch(polls=1)
+    MergeLane(
+        world.forge,
+        world.runner,
+        HostConfig(repos=(REPO,)),
+        on_conflict=escalate_conflict,
+    ).advance(queued)
 
     [opened] = world.forge.pull_requests()
     assert world.forge.tier_of(opened) is Tier.T2
     assert world.forge.pr_escalated(opened)
     assert not world.forge.waits_for_merge_lane(opened)
+    assert world.runner.resolve_requests == []
 
 
 def test_a_head_whose_required_check_fails_is_escalated(world: WatchWorld) -> None:

@@ -60,6 +60,10 @@ _Avoid_: prompt, policy
 The per-repo queue through which pull requests that will auto-merge are merged one at a time, with conflicts resolved on the way.
 _Avoid_: merge queue (GitHub's feature), merger
 
+**Resolver**:
+The agent run that replays a conflicting pull request's commits onto the current base, force-pushes the result to the same branch and sends it back through the **Bar**; at most twice per pull request.
+_Avoid_: merger, rebaser
+
 **Escalation**:
 Routing a **Ticket** or a pull request to Jeff: the `depot:needs-jeff` label plus a notification.
 _Avoid_: handoff, flagging
