@@ -1,6 +1,6 @@
 """`FakeRunner`: scripted run results for every core test, no Docker or git."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from waystation import (
@@ -17,6 +17,8 @@ from waystation.results import Conflict, Failure, HookRaised, IntegrationReport
 
 from depot.image import Image
 from depot.runner.base import (
+    AssessReport,
+    AssessRequest,
     ImageBrokenError,
     ImplementOutcome,
     ImplementReport,
@@ -25,6 +27,7 @@ from depot.runner.base import (
     RunStarted,
     SetupFailedError,
 )
+from depot.verdict import Verdict
 
 FAKE_IMAGE = Image(
     tag="fakeimage123",
@@ -53,7 +56,12 @@ class FakeRunner:
     requests: list[ImplementRequest] = field(default_factory=list)
     pushes: list[Push] = field(default_factory=list)
     _script: list[Callable[[str], ImplementReport]] = field(default_factory=list)
+    assess_requests: list[AssessRequest] = field(default_factory=list)
+    _assess_script: list[Callable[[AssessRequest], AssessReport]] = field(
+        default_factory=list
+    )
     _unavailable: str | None = None
+    _assess_unavailable: str | None = None
     _runs: int = 0
 
     # --- Scripting ---
@@ -167,6 +175,66 @@ class FakeRunner:
         """Every run fails to start at all, as with no image on the host."""
         self._unavailable = message
 
+    # --- Scripting the Assessor ---
+
+    def script_verdict(
+        self,
+        overrides: Mapping[str, object] | None = None,
+        *,
+        head_sha: str | None = None,
+        commits: int = 0,
+    ) -> None:
+        """The next Assessor run reports a clean T1 verdict, with `overrides` applied.
+
+        `head_sha` defaults to the head the run was asked about; `commits` above zero
+        has the (read-only) agent leave commits behind anyway.
+        """
+
+        def build(request: AssessRequest) -> AssessReport:
+            verdict = Verdict.model_validate(
+                {
+                    "ticket_match": "full",
+                    "scope_creep": "none",
+                    "test_integrity": "clean",
+                    "test_adequacy": "adequate",
+                    "risk_flags": (),
+                    "complexity": "low",
+                    "findings": (),
+                    "escalate": False,
+                    "head_sha": head_sha or request.head_sha,
+                    "summary": "Looks right.",
+                    **(overrides or {}),
+                }
+            )
+            result = RunSucceeded(
+                run_id="assess00001",
+                name=None,
+                base_sha=request.head_sha,
+                elapsed={"agent": 30.0},
+                agent=_agent_exit(30.0, 0.5, 4),
+                series=Series(commits=commits, salvaged=False),
+                preserved=None,
+                outcome=verdict,
+            )
+            return AssessReport(result=result, model=request.model)
+
+        self._assess_script.append(build)
+
+    def script_assess_failure(
+        self, stage: Stage = "agent", failure: Failure | None = None
+    ) -> None:
+        """The next Assessor run fails at `stage` (the agent exiting non-zero by default)."""
+        what = failure or AgentExited(exit_code=1, stdout_tail="", stderr_tail="boom")
+        self._assess_script.append(
+            lambda request: AssessReport(  # noqa: ARG005 - the script ignores the request
+                result=_failed("assess00001", stage, what)
+            )
+        )
+
+    def script_assess_unavailable(self, message: str) -> None:
+        """Every Assessor run fails to start at all; implement runs are unaffected."""
+        self._assess_unavailable = message
+
     # --- The Runner seam ---
 
     def implement(self, request: ImplementRequest) -> ImplementReport:
@@ -186,6 +254,15 @@ class FakeRunner:
             self.script_success()
             build = self._script.pop(0)
         return build(run_id)
+
+    def assess(self, request: AssessRequest) -> AssessReport:
+        """Play back the next scripted Assessor run; with none scripted, it fails."""
+        self.assess_requests.append(request)
+        if self._assess_unavailable is not None:
+            raise RunnerError(self._assess_unavailable)
+        if not self._assess_script:
+            self.script_assess_failure()
+        return self._assess_script.pop(0)(request)
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
         """Record the push."""

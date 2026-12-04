@@ -21,6 +21,7 @@ from depot.forge.base import (
     PullRequestRef,
     Scope,
     Ticket,
+    TicketContext,
     TicketDetail,
     TicketState,
     Tier,
@@ -84,6 +85,8 @@ class FakeForge:
         self._merging: set[int] = set()
         self._fail_diff: bool = False
         self._edits_on_claim: dict[tuple[str, int], dict[str, str]] = {}
+        # Assessor (ticket #30)
+        self._contexts: dict[tuple[str, int], TicketContext] = {}
 
         self._pulls: dict[PullRequestRef, _PullRequest] = {}
         self._tickets: dict[str, list[Ticket]] = {}
@@ -252,6 +255,9 @@ class FakeForge:
         self._diffs[pr.number] = PullRequestDiff(
             head_sha=f"head-{pr.number}", files=self._next_diff
         )
+        self._pulls[PullRequestRef(repo=repo, number=pr.number)] = _PullRequest(
+            head=f"head-{pr.number}", conflicts=False
+        )
         self._set_state(repo, number, TicketState.IN_REVIEW)
         return pr
 
@@ -413,6 +419,35 @@ class FakeForge:
             )
         pull.armed_sha = sha
         self._settle(pr)
+
+    # --- Assessor (ticket #30) ---
+
+    def set_ticket_context(
+        self,
+        repo: str,
+        number: int,
+        *,
+        brief: str | None = None,
+        parent_title: str | None = None,
+        parent_body: str | None = None,
+    ) -> None:
+        """Give a Ticket an Agent Brief and a parent, as comments and sub-issues would."""
+        ticket = self._ticket(repo, number)
+        self._contexts[(repo, number)] = TicketContext(
+            title=ticket.title,
+            body=ticket.body,
+            brief=brief,
+            parent_title=parent_title,
+            parent_body=parent_body,
+        )
+
+    def read_ticket_context(self, repo: str, number: int) -> TicketContext:
+        """The Ticket with whatever brief and parent were set."""
+        ticket = self._ticket(repo, number)
+        known = self._contexts.get((repo, number))
+        if known is not None:
+            return known
+        return TicketContext(title=ticket.title, body=ticket.body)
 
     # --- Ticket facts ---
 

@@ -37,6 +37,7 @@ class FakeIssues:
         self.comments: list[dict[str, Any]] = []
         self.pulls: list[dict[str, Any]] = []
         self.before_claim_read: Callable[[], None] | None = None
+        self.parent: dict[str, Any] | None = None
         self._next_id = 100
 
     def add_comment(self, body: str) -> dict[str, Any]:
@@ -69,6 +70,10 @@ class FakeIssues:
                     "labels": [{"name": n} for n in self.labels],
                 },
             )
+        if path == f"/repos/{REPO}/issues/5/parent" and method == "GET":
+            if self.parent is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json=self.parent)
         if path == f"/repos/{REPO}/issues/5/comments" and method == "GET":
             return httpx.Response(200, json=self.comments)
         if path == f"/repos/{REPO}/issues/5/comments" and method == "POST":
@@ -310,3 +315,30 @@ def test_a_raw_git_diff_is_read_into_per_file_facts() -> None:
     assert by_path["pic.png"].binary
     assert not by_path["src/a.py"].binary
     assert not by_path["src/a.py"].mode_changed
+
+
+def test_the_ticket_context_has_the_newest_agent_brief_and_the_parent(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """The Assessor reads the newest Agent Brief, skips Depot's comments, and the parent."""
+    issues.add_comment("## Agent Brief\nold")
+    issues.add_comment("chatter")
+    issues.add_comment("## Agent Brief\nnew")
+    issues.add_comment("<!-- depot -->\n## Agent Brief\nDepot's own")
+    issues.parent = {"title": "Spec", "body": "Parent body"}
+
+    context = forge.read_ticket_context(REPO, 5)
+
+    assert context.brief == "## Agent Brief\nnew"
+    assert (context.parent_title, context.parent_body) == ("Spec", "Parent body")
+    assert (context.title, context.body) == ("T", "B")
+
+
+def test_a_ticket_with_no_brief_or_parent_has_neither(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """No brief comment and a 404 for the parent read as None."""
+    context = forge.read_ticket_context(REPO, 5)
+
+    assert context.brief is None
+    assert context.parent_title is None

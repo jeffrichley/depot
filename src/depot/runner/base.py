@@ -15,6 +15,7 @@ from waystation import RunResult
 
 from depot.forge.base import Token
 from depot.image import Image
+from depot.verdict import Verdict
 
 # The init line must list this plugin, and the Pocock plugin's skill we prompt with.
 REQUIRED_PLUGIN = "mattpocock-skills"
@@ -84,6 +85,30 @@ class ImplementReport:
     limit_message: str | None = None
 
 
+@dataclass(frozen=True)
+class AssessRequest:
+    """One Assessor run: a fresh read-only session on a PR's head checkout."""
+
+    repo: str
+    pr_number: int
+    head_sha: str
+    prompt: str
+    model: str
+    sandbox_token: Token
+    fetch_url: str = field(repr=False)
+    image_pin: str | None
+    agent_wall: int
+    agent_silence: int
+
+
+@dataclass(frozen=True)
+class AssessReport:
+    """The Assessor run's result; its outcome is the agent's `Verdict`."""
+
+    result: RunResult[Verdict]
+    model: str | None = None  # the model the init line says actually ran
+
+
 class Runner(Protocol):
     """Runs agents in sandboxes and does plain git on the host clone."""
 
@@ -100,5 +125,13 @@ class Runner(Protocol):
 
         Raises:
             RunnerError: The push failed.
+        """
+        ...
+
+    def assess(self, request: AssessRequest) -> AssessReport:
+        """Run the read-only Assessor on the PR's head and report its verdict.
+
+        Raises:
+            RunnerError: Nothing could start (no image, the head is not fetchable).
         """
         ...
