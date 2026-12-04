@@ -317,6 +317,17 @@ class GitHubForge:
         _ok(response, f"read depot.toml on {repo}")
         return response.text
 
+    def has_ticket_label(self, repo: str) -> bool:
+        """Whether the repo has a `ready-for-agent` label; a 404 means it has not."""
+        token = self.write_token(repo).value
+        response = self._request(
+            "GET", f"/repos/{repo}/labels/{quote(READY_LABEL, safe='')}", token
+        )
+        if response.status_code == httpx.codes.NOT_FOUND:
+            return False
+        _ok(response, f"read the {READY_LABEL} label of {repo}")
+        return True
+
     def verify_gate_config(self, repo: str) -> GateReport:
         """Check the default branch's rulesets for a sound Gate.
 
@@ -1010,9 +1021,11 @@ class GitHubForge:
         why = self._why_comment(pr)
         return decode_decision(why["body"]) if why else None
 
-    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
+    def pull_history(
+        self, repo: str, since: datetime, limit: int | None = None
+    ) -> list[PullHistory]:
         """Depot PRs of `repo` updated since `since`, with how each was classified."""
-        return self._export.pull_history(repo, since)
+        return self._export.pull_history(repo, since, limit)
 
     def pause_events(self, repo: str, since: datetime) -> list[PauseEvent]:
         """Pause issues of `repo` updated since `since`."""

@@ -8,11 +8,13 @@ from typer.testing import CliRunner
 
 from conftest import FakeDocker
 from depot import image as sandbox_image
+from depot.agreement import ENOUGH
 from depot.check import Services
 from depot.cli import app
+from depot.forge.base import DecidingPath, DecisionRecord, Tier
 from depot.forge.fake import FakeForge
 
-GOOD_TOML = 'setup = "uv sync"\n'
+GOOD_TOML = 'auto_merge = false\nsetup = "uv sync"\n'  # a new repo observes first
 
 
 @pytest.fixture(autouse=True)
@@ -222,3 +224,74 @@ def test_check_fails_the_docker_row_when_docker_is_missing(
 
     assert code == 1
     assert by_check(output)[("(host)", "docker")] == "fail"
+
+
+def agree(forge: FakeForge, count: int) -> None:
+    """`count` T1 verdicts that Jeff merged unchanged."""
+    for number in range(1, count + 1):
+        pr = forge.add_merged_pr("a/b", number, tier=Tier.T2)
+        forge.record_decision(
+            pr,
+            DecisionRecord(
+                tier=Tier.T2,
+                path=DecidingPath.AUTO_MERGE_OFF,
+                classified_sha="a" * 40,
+                assessed_tier=Tier.T1,
+            ),
+        )
+
+
+def observe(output: str) -> dict[str, str]:
+    return next(c for c in json.loads(output)["checks"] if c["name"] == "observe first")
+
+
+def test_a_repo_with_auto_merge_on_and_few_agreements_gets_a_note_not_an_error(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path
+) -> None:
+    """auto_merge = true with agreed 3 of 3 (under 10): a warn row, and still exit 0."""
+    forge.add_repo("a/b", depot_toml='setup = "uv sync"\n')
+    agree(forge, 3)
+
+    code, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert code == 0
+    row = observe(output)
+    assert row["status"] == "warn"
+    assert "agreed 3 of 3" in row["detail"]
+
+
+def test_enough_agreements_or_auto_merge_off_has_nothing_to_warn_about(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path
+) -> None:
+    """At ENOUGH agreements auto-merge may be on; auto_merge = false is already safe."""
+    forge.add_repo("a/b", depot_toml='setup = "uv sync"\n')
+    agree(forge, ENOUGH)
+    forge.add_repo("a/c", depot_toml=GOOD_TOML)
+
+    _, output = run_check(cli, forge, host_file(tmp_path, "a/b", "a/c"), "--json")
+
+    rows = [c for c in json.loads(output)["checks"] if c["name"] == "observe first"]
+    assert {r["status"] for r in rows} <= {"ok"}
+
+
+def test_a_repo_with_no_ready_for_agent_label_gets_a_warning(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path
+) -> None:
+    """Depot claims only labelled issues, so a fresh repo yields nothing: warn, exit 0."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML, ticket_label=False)
+
+    code, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert code == 0
+    assert by_check(output)[("a/b", "ready-for-agent label")] == "warn"
+
+
+def test_a_repo_with_the_ready_for_agent_label_passes_that_check(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path
+) -> None:
+    """The label is there: ok."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML)
+
+    _, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert by_check(output)[("a/b", "ready-for-agent label")] == "ok"

@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.table import Table
 
 from depot import image as sandbox_image
+from depot.agreement import ENOUGH
 from depot.assessor import PLAYBOOK
 from depot.check import Services, check_sandbox, check_webhook, exit_code, run_checks
 from depot.config import (
@@ -682,6 +683,16 @@ def _render_status(result: Status, now: datetime) -> None:
             )
     console.print("[bold]Counts[/bold]")
     console.print(counts)
+
+    agreed = Table("repo", "agreement", "window")
+    for a in result.agreement:
+        agreed.add_row(
+            a.repo,
+            f"agreed {a.agreed} of {a.judged}",
+            f"last {a.window} Depot PRs",
+        )
+    console.print(f"[bold]Agreement[/bold] (about {ENOUGH} to switch auto_merge on)")
+    console.print(agreed)
     for error in result.errors:
         typer.echo(f"warning: could not read {error}", err=True)
 

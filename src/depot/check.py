@@ -16,6 +16,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from depot import image as sandbox_image
+from depot.agreement import ENOUGH, agreement
 from depot.config import ConfigError, HostConfig, parse_repo_config, webhook_secret
 from depot.forge.base import AppNotInstalledError, Forge, ForgeError
 from depot.hoststate import HostState
@@ -27,6 +28,7 @@ class Status(StrEnum):
     """A check's outcome: `INVALID` is a config error (exit 2), `FAIL` exit 1."""
 
     OK = "ok"
+    WARN = "warn"  # worth knowing, never a failure: the exit code ignores it
     FAIL = "fail"
     INVALID = "invalid"
 
@@ -72,6 +74,53 @@ def exit_code(results: list[CheckResult]) -> int:
     return 1 if Status.FAIL in statuses else 0
 
 
+def _observe_first(
+    repo: str,
+    forge: Forge,
+    add: Callable[[str, Status, str], None],
+    *,
+    auto_merge: bool,
+) -> None:
+    """A note for a repo that auto-merges before the Assessor has earned it."""
+    if not auto_merge:
+        return
+    try:
+        seen = agreement(forge, repo)
+    except ForgeError as error:
+        add("observe first", Status.WARN, f"could not read the PR history: {error}")
+        return
+    if seen.agreed >= ENOUGH:
+        add("observe first", Status.OK, f"agreed {seen.agreed} of {seen.judged}")
+        return
+    add(
+        "observe first",
+        Status.WARN,
+        f"auto_merge is on, but the count is agreed "
+        f"{seen.agreed} of {seen.judged} (last {seen.window} Depot PRs; about "
+        f"{ENOUGH} wanted). A new repo should start with `auto_merge = false`.",
+    )
+
+
+def _ticket_label(
+    repo: str, forge: Forge, add: Callable[[str, Status, str], None]
+) -> None:
+    """Warn when the repo lacks `ready-for-agent`: Depot would find no Tickets."""
+    try:
+        has_label = forge.has_ticket_label(repo)
+    except ForgeError as error:
+        add("ready-for-agent label", Status.FAIL, str(error))
+        return
+    if has_label:
+        add("ready-for-agent label", Status.OK, "")
+        return
+    add(
+        "ready-for-agent label",
+        Status.WARN,
+        "the repo has no `ready-for-agent` label, and Depot claims only issues with "
+        "it, so it will find no Tickets until you create it",
+    )
+
+
 def _check_repo(repo: str, forge: Forge) -> list[CheckResult]:
     results: list[CheckResult] = []
 
@@ -99,12 +148,15 @@ def _check_repo(repo: str, forge: Forge) -> list[CheckResult]:
         if text is None:
             add("depot.toml", Status.FAIL, "no depot.toml on the default branch")
         else:
-            parse_repo_config(text, f"{repo} depot.toml")
+            config = parse_repo_config(text, f"{repo} depot.toml")
             add("depot.toml", Status.OK)
+            _observe_first(repo, forge, add, auto_merge=config.auto_merge)
     except ConfigError as error:
         add("depot.toml", Status.INVALID, str(error))
     except ForgeError as error:
         add("depot.toml", Status.FAIL, str(error))
+
+    _ticket_label(repo, forge, add)
 
     try:
         report = forge.verify_gate_config(repo)

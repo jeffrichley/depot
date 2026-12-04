@@ -86,6 +86,7 @@ class _Merged:
     marked_at: datetime | None = None  # when the Revert mark went on
     detected: bool = False  # Depot found the revert and marked it itself
     incident_at: datetime | None = None
+    human_commits: int = 0  # commits by anyone but Depot after the Bar's verdict
 
 
 @dataclass
@@ -108,6 +109,7 @@ class FakeForge:
         self._clock = clock
         self._depot_tomls: dict[str, str | None] = {}
         self._gate_problems: dict[str, tuple[str, ...]] = {}
+        self._ticket_label: dict[str, bool] = {}
         self._open_gates: set[str] = set()
         self._minted = 0
         # Dispatch (ticket #27)
@@ -169,10 +171,15 @@ class FakeForge:
         repo: str,
         depot_toml: str | None = None,
         gate_problems: tuple[str, ...] = (),
+        ticket_label: bool = True,
     ) -> None:
-        """Install the App on `repo` with the given `depot.toml` and Gate problems."""
+        """Install the App on `repo` with the given `depot.toml` and Gate problems.
+
+        `ticket_label=False` is a repo with no `ready-for-agent` label.
+        """
         self._depot_tomls[repo] = depot_toml
         self._gate_problems[repo] = gate_problems
+        self._ticket_label[repo] = ticket_label
 
     def _require_installed(self, repo: str) -> None:
         if repo not in self._depot_tomls:
@@ -202,6 +209,11 @@ class FakeForge:
         """Return the repo's `depot.toml` text, if it has one."""
         self._require_installed(repo)
         return self._depot_tomls[repo]
+
+    def has_ticket_label(self, repo: str) -> bool:
+        """Whether the repo has the Ticket label."""
+        self._require_installed(repo)
+        return self._ticket_label[repo]
 
     def verify_gate_config(self, repo: str) -> GateReport:
         """Report the Gate problems set for the repo."""
@@ -798,6 +810,7 @@ class FakeForge:
         ticket: int | None = None,
         merged_by: str = "jeffrichley",
         created_at: datetime | None = None,
+        human_commits: int = 0,
     ) -> PullRequestRef:
         """Put a merged PR on `repo`; `depot=False` is one Depot did not open.
 
@@ -816,6 +829,7 @@ class FakeForge:
             ticket=number if ticket is None else ticket,
             created_at=created_at,
             merged_by=merged_by,
+            human_commits=human_commits,
         )
         return ref
 
@@ -1038,15 +1052,18 @@ class FakeForge:
         """The decision last recorded on `pr`."""
         return self._decisions.get(pr)
 
-    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
-        """Depot PRs of `repo` touched since `since`, by number."""
+    def pull_history(
+        self, repo: str, since: datetime, limit: int | None = None
+    ) -> list[PullHistory]:
+        """Depot PRs of `repo` touched since `since` (the newest `limit`), by number."""
         self._require_installed(repo)
         found = [
             h
             for h in (*self._merged_history(repo), *self._opened_history(repo))
             if h.updated_at >= since
         ]
-        return sorted(found, key=lambda h: h.number)
+        newest = sorted(found, key=lambda h: (h.updated_at, h.number), reverse=True)
+        return sorted(newest[:limit], key=lambda h: h.number)
 
     def _merged_history(self, repo: str) -> list[PullHistory]:
         found: list[PullHistory] = []
@@ -1100,6 +1117,9 @@ class FakeForge:
                     over_escalation=is_t2 and not m.commits_after_escalation,
                     resolver_runs=m.conflicts,
                     resolved=m.resolved,
+                    human_commits_after_verdict=(
+                        m.human_commits if decision and decision.verdict_tier else None
+                    ),
                 )
             )
         return found

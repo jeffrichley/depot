@@ -65,6 +65,10 @@ _Avoid_: prompt, policy
 The machine-readable facts behind a **Tier**: the deciding rule, the **Assessor**'s verdict enums, **Playbook** hash, model, image and classified head. Kept as a trailing marker in the PR's why-comment so `depot export` can read it back from GitHub.
 _Avoid_: verdict log, audit trail
 
+**Agreement**:
+A recorded Assessor verdict that matched what Jeff did with the pull request: a T1 verdict he merged unchanged (no commit by anyone but Depot after the verdict), or a T2 verdict he changed or closed. Counted over a repo's last 30 Depot PRs that Jeff acted on, and shown by `depot status` as `agreed X of Y`. About 10 is the signal to turn `auto_merge` on after starting a repo with it off (observe first).
+_Avoid_: accuracy, hit rate
+
 **Merge lane**:
 The per-repo queue through which pull requests that will auto-merge are merged one at a time, with conflicts resolved on the way.
 _Avoid_: merge queue (GitHub's feature), merger

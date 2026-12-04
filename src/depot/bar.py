@@ -231,7 +231,9 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
     """Apply the Bar's deterministic rules, then the Assessor for what is left.
 
     The Pause check comes first: while `paused` (the Pause issue's URL) is set, every
-    PR is T2 and says so, with no other rule or the Assessor consulted.
+    PR is T2 and says so, with no other rule or the Assessor consulted. With
+    `auto_merge = false` as the only rule fired, the PR is still T2 but the Assessor is
+    consulted, so its verdict is recorded (observe first).
     """
     files = tuple(classify_file(change, config) for change in diff.files)
     if paused is not None:
@@ -258,14 +260,15 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         for s in find_suppressions(diff.files)
     )
     lines = sum(c.additions + c.deletions for c in diff.files)
-    if fired:
-        return Decision(Tier.T2, tuple(r for _, r in fired), files, fired[0][0])
     # Over the cap, docs-only is no longer T0: the Assessor judges it like any change.
-    if (
+    is_t0 = bool(
         files
         and all(f.category is Category.T0 for f in files)
         and lines <= config.t0_max_lines
-    ):
+    )
+    if fired and (is_t0 or any(p is not DecidingPath.AUTO_MERGE_OFF for p, _ in fired)):
+        return Decision(Tier.T2, tuple(r for _, r in fired), files, fired[0][0])
+    if is_t0 and not fired:
         return Decision(
             Tier.T0,
             (f"every file is a T0 path, {lines} changed lines",),
@@ -273,6 +276,15 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
             DecidingPath.T0_RULE,
         )
     verdict = assessor.assess(pr, diff)
+    if fired:
+        # Observe first: only `auto_merge = false` holds it back, so the Assessor still
+        # judges it and its Tier is recorded for `depot status` to compare with Jeff's.
+        reasons = (
+            *(r for _, r in fired),
+            f"the Assessor would give {verdict.tier.value.upper()}",
+            *verdict.reasons,
+        )
+        return Decision(Tier.T2, reasons, files, DecidingPath.AUTO_MERGE_OFF, verdict)
     path = DecidingPath.FAIL_CLOSED if verdict.fail_closed else DecidingPath.ASSESSOR
     return Decision(verdict.tier, verdict.reasons, files, path, verdict)
 
@@ -300,6 +312,7 @@ def decision_record(
         model=judged.model if judged else None,
         image_tag=image_tag,
         verdict=judged.verdict if judged else None,
+        assessed_tier=judged.tier if judged and not judged.fail_closed else None,
         attempts=judged.attempts if judged else None,
         timed_out=judged.timed_out if judged else False,
     )
