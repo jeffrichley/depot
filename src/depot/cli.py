@@ -29,6 +29,7 @@ from depot.dispatch import Outcome, RunRefusedError, run_ticket
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
 from depot.hoststate import FileHostState
+from depot.reverts import RevertScanStep
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
 from depot.watch import AlreadyWatchingError, Daemon, HostLock, default_lock_path
@@ -317,6 +318,8 @@ def watch(
                 executor=services.executor,
                 wake=services.wake,
             )
+            # One line per ticket that adds a poll step, in the order they run.
+            daemon.steps.append(RevertScanStep())
             stop = threading.Event()
             interval = _interval_reader(path)
             try:
