@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 from conftest import FakeDocker
 from depot.check import Services
 from depot.cli import app
-from depot.forge.base import PullRequestRef, Tier
+from depot.forge.base import DecidingPath, DecisionRecord, PullRequestRef, Tier
 from depot.hoststate import ImageBroken, LimitWait
 from depot.watch import HostLock
 from watch_world import REPO, WatchWorld, make_watch_world
@@ -58,20 +58,34 @@ def facts(world: WatchWorld, *args: str, **kw: Any) -> dict[str, Any]:
     return parsed
 
 
-def test_json_carries_all_five_sections(world: WatchWorld) -> None:
-    """The JSON has the host, running, waiting, lanes and counts."""
+def test_json_carries_all_six_sections(world: WatchWorld) -> None:
+    """The JSON has the host, running, waiting, lanes, counts and agreement."""
     data = facts(world)
 
-    assert set(data) >= {"host", "running", "waiting", "lanes", "counts"}
+    assert set(data) >= {
+        "host",
+        "running",
+        "waiting",
+        "lanes",
+        "counts",
+        "agreement",
+    }
     assert data["counts"][0]["repo"] == REPO
 
 
 def test_the_tables_name_each_section(world: WatchWorld) -> None:
-    """A person sees the five sections by name."""
+    """A person sees the six sections by name."""
     code, output = status(world)
 
     assert code == 0
-    for heading in ("Host", "Running", "Waiting on Jeff", "Merge lanes", "Counts"):
+    for heading in (
+        "Host",
+        "Running",
+        "Waiting on Jeff",
+        "Merge lanes",
+        "Counts",
+        "Agreement",
+    ):
         assert heading in output
 
 
@@ -292,3 +306,161 @@ def test_a_repo_the_forge_cannot_read_is_reported_and_the_rest_still_show(
 
     assert [c["repo"] for c in data["counts"]] == [REPO]
     assert "a/stranger" in data["errors"][0]
+
+
+# --- observe first (ticket #44): how often the Assessor agreed with Jeff --------------
+
+
+def judged_pr(
+    world: WatchWorld,
+    number: int,
+    verdict: Tier,
+    *,
+    merged_by: str = "jeffrichley",
+    human_commits: int = 0,
+    path: DecidingPath = DecidingPath.AUTO_MERGE_OFF,
+) -> PullRequestRef:
+    """A merged Depot PR that the Assessor judged `verdict`, that Jeff then acted on."""
+    pr = world.forge.add_merged_pr(
+        REPO,
+        number,
+        tier=Tier.T2,
+        merged_by=merged_by,
+        human_commits=human_commits,
+        merged_at=world.clock() - timedelta(minutes=number),
+    )
+    world.forge.record_decision(
+        pr,
+        DecisionRecord(
+            tier=Tier.T2,
+            path=path,
+            classified_sha="a" * 40,
+            assessed_tier=verdict,
+        ),
+    )
+    return pr
+
+
+def closed_pr(world: WatchWorld, number: int, verdict: Tier) -> None:
+    """A Depot PR the Assessor judged `verdict` that Jeff closed unmerged."""
+    pr = world.forge.add_open_pr(REPO, f"depot/{number}-x")
+    ref = PullRequestRef(repo=REPO, number=pr.number)
+    world.forge.set_tier(ref, Tier.T2, "why")
+    world.forge.record_decision(
+        ref,
+        DecisionRecord(
+            tier=Tier.T2,
+            path=DecidingPath.AUTO_MERGE_OFF,
+            classified_sha="a" * 40,
+            assessed_tier=verdict,
+        ),
+    )
+    world.forge.close_unmerged(pr)
+
+
+def agreement(world: WatchWorld, *args: str) -> dict[str, Any]:
+    [row] = facts(world, *args)["agreement"]
+    assert row["repo"] == REPO
+    return row  # type: ignore[no-any-return]  # a row of the JSON facts
+
+
+def test_a_t1_verdict_jeff_merged_unchanged_agrees(world: WatchWorld) -> None:
+    """T1 verdict, Jeff merged with no commit of his own: one of one."""
+    judged_pr(world, 11, Tier.T1)
+
+    assert (agreement(world)["agreed"], agreement(world)["judged"]) == (1, 1)
+
+
+def test_a_t1_verdict_jeff_changed_or_closed_disagrees(world: WatchWorld) -> None:
+    """T1 verdict, Jeff pushed commits before merging, or closed it: no agreement."""
+    judged_pr(world, 11, Tier.T1, human_commits=2)
+    closed_pr(world, 12, Tier.T1)
+
+    row = agreement(world)
+
+    assert (row["agreed"], row["judged"]) == (0, 2)
+
+
+def test_a_t2_verdict_jeff_changed_or_closed_agrees(world: WatchWorld) -> None:
+    """T2 verdict, Jeff pushed commits or closed it: the Assessor was right."""
+    judged_pr(world, 11, Tier.T2, human_commits=1)
+    closed_pr(world, 12, Tier.T2)
+
+    row = agreement(world)
+
+    assert (row["agreed"], row["judged"]) == (2, 2)
+
+
+def test_a_t2_verdict_jeff_merged_unchanged_disagrees(world: WatchWorld) -> None:
+    """T2 verdict, Jeff merged it as it stood: over-escalation, no agreement."""
+    judged_pr(world, 11, Tier.T2)
+
+    row = agreement(world)
+
+    assert (row["agreed"], row["judged"]) == (0, 1)
+
+
+def test_prs_jeff_did_not_act_on_or_with_no_verdict_do_not_count(
+    world: WatchWorld,
+) -> None:
+    """Depot's own merge, an open PR, an unclassified one and a rule-made T2 are skipped."""
+    judged_pr(world, 11, Tier.T1, merged_by="depot[bot]")
+    world.forge.add_open_pr(REPO, "depot/12-x")  # still open, unclassified
+    still_open = world.forge.add_open_pr(REPO, "depot/13-x")
+    world.forge.set_tier(
+        PullRequestRef(repo=REPO, number=still_open.number), Tier.T2, "why"
+    )
+    world.forge.add_merged_pr(REPO, 14, tier=Tier.T2)  # no decision recorded
+    by_rule = world.forge.add_merged_pr(REPO, 15, tier=Tier.T2)
+    world.forge.record_decision(
+        by_rule,
+        DecisionRecord(
+            tier=Tier.T2, path=DecidingPath.PROTECTED_PATH, classified_sha="a" * 40
+        ),
+    )
+
+    row = agreement(world)
+
+    assert (row["agreed"], row["judged"]) == (0, 0)
+
+
+def test_a_decision_from_before_assessed_tier_counts_when_the_assessor_decided(
+    world: WatchWorld,
+) -> None:
+    """An older record has no assessed_tier; its T1 on the Assessor path is the verdict."""
+    pr = world.forge.add_merged_pr(REPO, 11, tier=Tier.T1)
+    world.forge.record_decision(
+        pr,
+        DecisionRecord(
+            tier=Tier.T1, path=DecidingPath.ASSESSOR, classified_sha="a" * 40
+        ),
+    )
+
+    row = agreement(world)
+
+    assert (row["agreed"], row["judged"]) == (1, 1)
+
+
+def test_agreement_looks_at_the_last_30_depot_prs_and_says_so(
+    world: WatchWorld,
+) -> None:
+    """The 31st-newest PR is out of the window; the output names the window."""
+    for number in range(1, 32):  # 11 is newest ... 31 is oldest
+        judged_pr(world, number, Tier.T1)
+
+    row = agreement(world)
+    _, output = status(world)
+
+    assert (row["agreed"], row["judged"], row["window"]) == (30, 30, 30)
+    assert "agreed 30 of 30" in output
+    assert "last 30" in output
+
+
+def test_the_table_shows_agreed_x_of_y_per_repo(world: WatchWorld) -> None:
+    """A person reads `agreed 1 of 2` beside the repo."""
+    judged_pr(world, 11, Tier.T1)
+    judged_pr(world, 12, Tier.T2)
+
+    _, output = status(world)
+
+    assert "agreed 1 of 2" in output

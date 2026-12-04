@@ -1,8 +1,9 @@
 """`depot status`: the state of the factory in one read.
 
 Reads GitHub through the Forge, the host's own memory (`HostState`) and the host lock,
-never the daemon: it works with the daemon down. Five sections: the host, running
-Tickets, what waits on Jeff, each Merge lane, and per-Tier counts over a window.
+never the daemon: it works with the daemon down. Six sections: the host, running
+Tickets, what waits on Jeff, each Merge lane, per-Tier counts over a window, and how
+often the Assessor's verdict matched Jeff's action (observe first, `agreement.py`).
 
 A repo the Forge cannot read is reported in `errors` and left out of the other
 sections; one broken repo never hides the rest.
@@ -17,6 +18,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+from depot.agreement import Agreement, agreement
 from depot.config import HostConfig
 from depot.forge.base import (
     EscalationKind,
@@ -127,6 +129,7 @@ class Status(_Model):
     waiting: tuple[WaitingRow, ...]
     lanes: tuple[LaneRow, ...]
     counts: tuple[RepoCountsRow, ...]
+    agreement: tuple[Agreement, ...]
     errors: tuple[str, ...]
 
     @property
@@ -201,7 +204,7 @@ def pause_rows(forge: Forge, repo: str) -> list[WaitingRow]:
 
 def _repo_status(
     forge: Forge, repo: str, now: datetime, window: timedelta
-) -> tuple[list[RunningRow], list[WaitingRow], list[LaneRow], RepoCountsRow]:
+) -> tuple[list[RunningRow], list[WaitingRow], list[LaneRow], RepoCountsRow, Agreement]:
     queue = forge.lane_queue(repo)
     heads = {e.ref.number: e for e in queue if e.merging}
     running = [
@@ -271,7 +274,7 @@ def _repo_status(
         window_days=counts.window_days,
         by_tier={tier.value: counts.by_tier.get(tier, TierCounts()) for tier in Tier},
     )
-    return running, waiting, lanes, row
+    return running, waiting, lanes, row, agreement(forge, repo)
 
 
 def build_status(  # noqa: PLR0913 - the sources one read draws on
@@ -290,10 +293,11 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
     waiting: list[WaitingRow] = []
     lanes: list[LaneRow] = []
     counts: list[RepoCountsRow] = []
+    agreed: list[Agreement] = []
     errors: list[str] = []
     for repo in host.repos:
         try:
-            r, w, ln, c = _repo_status(forge, repo, now, window)
+            r, w, ln, c, a = _repo_status(forge, repo, now, window)
         except ForgeError as error:
             errors.append(f"{repo}: {error}")
             continue
@@ -301,6 +305,7 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
         waiting += w
         lanes += ln
         counts.append(c)
+        agreed.append(a)
     if (broken := host_state.image_broken()) is not None:
         waiting.append(
             WaitingRow(
@@ -324,5 +329,6 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
         waiting=tuple(waiting),
         lanes=tuple(lanes),
         counts=tuple(counts),
+        agreement=tuple(agreed),
         errors=tuple(errors),
     )

@@ -682,6 +682,16 @@ def _render_status(result: Status, now: datetime) -> None:
             )
     console.print("[bold]Counts[/bold]")
     console.print(counts)
+
+    agreed = Table("repo", "Assessor vs Jeff", "window")
+    for a in result.agreement:
+        agreed.add_row(
+            a.repo,
+            f"agreed {a.agreed} of {a.judged}",
+            f"last {a.window} Depot PRs",
+        )
+    console.print("[bold]Agreement[/bold] (switch auto_merge on at about 10)")
+    console.print(agreed)
     for error in result.errors:
         typer.echo(f"warning: could not read {error}", err=True)
 
