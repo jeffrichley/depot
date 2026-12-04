@@ -87,7 +87,7 @@ def _observe_first(
     try:
         seen = agreement(forge, repo)
     except ForgeError as error:
-        add("observe first", Status.FAIL, str(error))
+        add("observe first", Status.WARN, f"could not read the PR history: {error}")
         return
     if seen.agreed >= ENOUGH:
         add("observe first", Status.OK, f"agreed {seen.agreed} of {seen.judged}")
@@ -95,7 +95,7 @@ def _observe_first(
     add(
         "observe first",
         Status.WARN,
-        f"auto_merge is on, but the Assessor has agreed with Jeff only: agreed "
+        f"auto_merge is on, but the count is agreed "
         f"{seen.agreed} of {seen.judged} (last {seen.window} Depot PRs; about "
         f"{ENOUGH} wanted). A new repo should start with `auto_merge = false`.",
     )

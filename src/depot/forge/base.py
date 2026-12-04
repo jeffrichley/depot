@@ -416,6 +416,9 @@ class DecisionRecord(BaseModel):
     # (`auto_merge = false`) can still make the PR T2. None: it gave no verdict.
     assessed_tier: Tier | None = None
 
+    attempts: int | None = None  # Assessor tries used: 2 means the retry ran
+    timed_out: bool = False
+
     @property
     def verdict_tier(self) -> Tier | None:
         """The Tier the Assessor's verdict gave; None when it gave none.
@@ -426,9 +429,6 @@ class DecisionRecord(BaseModel):
         if self.assessed_tier is not None:
             return self.assessed_tier
         return self.tier if self.path is DecidingPath.ASSESSOR else None
-
-    attempts: int | None = None  # Assessor tries used: 2 means the retry ran
-    timed_out: bool = False
 
 
 class Strike(BaseModel):

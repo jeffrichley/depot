@@ -14,7 +14,7 @@ from waystation import TimedOut
 from waystation.results import OutcomeInvalid
 
 from depot.assessor import playbook_sha, playbook_text
-from depot.forge.base import FileChange, PullRequest, Tier
+from depot.forge.base import FileChange, PullRequest, PullRequestRef, Tier
 from depot.forge.fake import FakeForge
 from depot.hoststate import MemoryHostState
 from depot.runner.fake import FakeRunner
@@ -258,3 +258,35 @@ def test_the_playbook_carries_the_seven_rules_and_every_verdict_field() -> None:
         "escalate",
     ):
         assert f"### {field}" in text
+
+
+def test_auto_merge_false_still_runs_the_assessor_and_records_its_tier(
+    world: World,
+) -> None:
+    """Observe first: T2 by the brake, the Assessor's T1 kept for `depot status`."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    world.runner.script_verdict()
+
+    world.run()
+
+    decision = world.forge.read_decision(
+        PullRequestRef(repo=REPO, number=pr_of(world).number)
+    )
+    assert tier(world) is Tier.T2
+    assert world.forge.pr_escalated(pr_of(world))
+    assert decision is not None
+    assert decision.verdict_tier is Tier.T1
+
+
+def test_a_t2_verdict_under_auto_merge_false_is_recorded_as_t2(world: World) -> None:
+    """The recorded verdict Tier is the Assessor's, not the brake's."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    world.runner.script_verdict({"complexity": "high"})
+
+    world.run()
+
+    decision = world.forge.read_decision(
+        PullRequestRef(repo=REPO, number=pr_of(world).number)
+    )
+    assert decision is not None
+    assert decision.verdict_tier is Tier.T2

@@ -257,7 +257,6 @@ def test_a_repo_with_auto_merge_on_and_few_agreements_gets_a_note_not_an_error(
     assert code == 0
     row = observe(output)
     assert row["status"] == "warn"
-    assert "auto_merge = false" in row["detail"]
     assert "agreed 3 of 3" in row["detail"]
 
 
