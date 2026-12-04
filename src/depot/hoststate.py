@@ -16,7 +16,7 @@ from typing import Protocol
 
 @dataclass(frozen=True)
 class LimitWait:
-    """Claiming is paused until `until`, because of the limit named in `message`."""
+    """A Limit wait: claiming stops until `until`, because of the limit named in `message`."""
 
     until: datetime
     message: str
@@ -38,7 +38,7 @@ class HostState(Protocol):
         ...
 
     def start_limit_wait(self, wait: LimitWait) -> None:
-        """Pause claiming until `wait.until`; a later reset time replaces an earlier."""
+        """Start a Limit wait until `wait.until`; a later reset time replaces an earlier."""
         ...
 
     def webhook(self) -> WebhookState:

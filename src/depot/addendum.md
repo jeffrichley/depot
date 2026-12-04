@@ -11,4 +11,4 @@ You are running unattended: nobody is there to answer questions, so decide and c
 - Do not commit lockfile or config changes the Ticket does not call for, and never commit
   build output such as `__pycache__`.
 - Finish by reporting a `pr_title` (a Conventional Commits title for the pull request) and
-  a short `summary` of what you did and anything the reviewer should look at.
+  a short `summary` of what you did and anything the Assessor should look at.

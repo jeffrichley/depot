@@ -181,9 +181,7 @@ def claiming_stopped(
     "image broken on <host>" issue (until Jeff closes it).
     """
     if (wait := host_state.limit_wait(now)) is not None:
-        return (
-            f"claiming is paused until {wait.until:%Y-%m-%d %H:%M} UTC: {wait.message}"
-        )
+        return f"claiming is on a Limit wait until {wait.until:%Y-%m-%d %H:%M} UTC: {wait.message}"
     if (issue := forge.image_broken_issue(host_name)) is not None:
         return f"claiming is stopped on {host_name}: image broken, see {issue}"
     return None

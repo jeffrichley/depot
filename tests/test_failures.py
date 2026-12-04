@@ -70,7 +70,7 @@ def test_a_limit_hit_releases_the_claim_and_never_escalates(
         ("You've hit your session limit", NOON + timedelta(hours=1)),
     ],
 )
-def test_a_limit_hit_pauses_claiming_until_the_reset(
+def test_a_limit_hit_starts_a_limit_wait_until_the_reset(
     world: World, message: str, resumes_at: datetime
 ) -> None:
     """The reset time in the message is when claiming may resume, read for the host."""
@@ -94,7 +94,8 @@ def test_while_a_limit_wait_lasts_nothing_is_claimed(world: World) -> None:
     code, output = world.run("--force", ticket=f"{REPO}#6")
 
     assert code == 1
-    assert "paused until 2026-12-03 15:45" in output
+    assert "Limit wait" in output
+    assert "15:45" in output
     assert world.state(6) is TicketState.UNCLAIMED
     assert len(world.runner.requests) == runs_before
 

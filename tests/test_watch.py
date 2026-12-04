@@ -252,7 +252,7 @@ def test_the_daemon_sleeps_the_hosts_poll_interval_between_polls(
 # --- stopping claims ------------------------------------------------------------------
 
 
-def test_a_limit_wait_pauses_claiming(world: WatchWorld) -> None:
+def test_a_limit_wait_stops_claiming(world: WatchWorld) -> None:
     """After a Max limit hit, no Ticket is claimed until the reset has passed."""
     world.add_ticket(1)
     world.host_state.start_limit_wait(

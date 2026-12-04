@@ -44,7 +44,7 @@ def limit_message_in_line(raw: str) -> str | None:
     """The limit-hit text in one raw agent output line, or None.
 
     A stream-json line counts only when it is an error `result`: an agent's own text
-    that quotes the message must not pause the host. A line that is not JSON counts
+    that quotes the message must not start a Limit wait. A line that is not JSON counts
     as it stands.
     """
     try:
