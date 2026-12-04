@@ -241,6 +241,11 @@ def run_ticket(  # noqa: PLR0913 - the injected pieces of one run
     stopped = claiming_stopped(forge, host_state, host_name, clock())
     _guard(host, forge, repo, number, force=force, stopped=stopped)
     config = _repo_config(forge, repo)
+    gate = forge.verify_gate_config(repo)  # before any claim, as the daemon does
+    if not gate.ok:
+        raise RunRefusedError(
+            f"{repo} Gate config is unsound: {'; '.join(gate.problems)}"
+        )
     ticket = forge.get_ticket(repo, number)
 
     def on_start(started: RunStarted) -> None:

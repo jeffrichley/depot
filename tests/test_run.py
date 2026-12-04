@@ -211,6 +211,23 @@ def test_a_repo_without_depot_toml_is_refused(world: World) -> None:
     assert world.runner.requests == []
 
 
+def test_a_repo_with_an_unsound_gate_is_refused_before_any_claim(
+    world: World,
+) -> None:
+    """`depot run` verifies the Gate like the daemon does, so nothing is claimed."""
+    world.forge.add_repo(
+        REPO, depot_toml='setup = "uv sync"\n', gate_problems=("strict is off",)
+    )
+    world.forge.add_issue(REPO, 5)
+
+    code, output = world.run()
+
+    assert code == 1
+    assert "strict is off" in output
+    assert world.runner.requests == []
+    assert world.forge.get_ticket(REPO, 5).state is TicketState.UNCLAIMED
+
+
 def test_an_invalid_depot_toml_exits_two(world: World) -> None:
     """An invalid config is exit 2, the convention for config errors."""
     world.forge.add_repo(REPO, depot_toml="bogus_key = 1\n")
