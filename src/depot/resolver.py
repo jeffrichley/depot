@@ -4,10 +4,12 @@ When update-branch on the lane head conflicts, the Merge lane calls `resolve_con
 (its `on_conflict` seam). A Resolver run starts at the base's tip with the PR's head as
 an extra ref and cherry-picks the PR's commits into a linear series; Depot force-pushes
 that series to the same `depot/<n>-<run_id>` branch, so the PR number, `Closes #n` and
-the open-PR guard are unchanged. The result goes through the Bar again, because the new
-head is unclassified: the lane re-assesses it (or re-stamps it, if the PR's own diff came
-out byte-identical). A resolve that touches a file outside the original diff is T2 at
-once. A failed run, an empty series, a head that moved, or a third conflict (at most
+the open-PR guard are unchanged. The result goes through the full Bar again, right
+here: a resolve is never re-stamped, even when the PR's own diff came out byte-identical,
+because the Resolver is an agent that edited the code. A resolve that touches a file
+outside the original diff is T2 at once. The check is by file path only; a hunk the
+Resolver added inside a file the PR already changed is left to the Bar and the Assessor,
+who now see the resolved diff whole. A failed run, an empty series, a head that moved, or a third conflict (at most
 `MAX_RESOLVES` per PR, counted from the resolver comments) goes to Jeff as T2.
 """
 
@@ -15,7 +17,8 @@ import logging
 
 from waystation import RunConflicted, RunFailed, RunSucceeded, TimedOut
 
-from depot.bar import load_repo_config
+from depot.assessor import RunnerAssessor
+from depot.bar import load_repo_config, run_bar
 from depot.config import ConfigError, HostConfig
 from depot.forge.base import (
     Forge,
@@ -172,7 +175,15 @@ def _resolve(forge: Forge, runner: Runner, host: HostConfig, head: LanePR) -> No
             + ", ".join(f"`{p}`" for p in outside)
             + "."
         )
-    log.info("resolved %s#%s at %s", ref.repo, ref.number, pushed[:12])
+    assessor = RunnerAssessor(forge, runner, host, head.ticket)
+    decision = run_bar(forge, ref, head.ticket, config, assessor)
+    log.info(
+        "resolved %s#%s at %s: %s",
+        ref.repo,
+        ref.number,
+        pushed[:12],
+        decision.tier.value,
+    )
 
 
 def _record(forge: Forge, ref: PullRequestRef, started: RunStarted) -> None:
