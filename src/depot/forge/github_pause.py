@@ -47,20 +47,16 @@ class GitHubPause:
             if "pull_request" not in issue
         ]
         known = self._opened.get(repo)
-        if (
-            state == "open"
-            and known is not None
-            and all(issue["number"] != known for issue in issues)
-        ):
-            issues.extend(self._still_open(repo, known))
+        if known is not None and all(issue["number"] != known for issue in issues):
+            issues.extend(self._unlisted(repo, known, state))
         return issues
 
-    def _still_open(self, repo: str, number: int) -> list[dict[str, Any]]:
-        """The issue this process opened, if the list has not caught up and it is open."""
+    def _unlisted(self, repo: str, number: int, state: str) -> list[dict[str, Any]]:
+        """The issue this process opened, if the list has not caught up and it fits `state`."""
         issue = self._call(
             "GET", repo, f"/issues/{number}", f"read {repo}#{number}"
         ).json()
-        return [issue] if issue.get("state") == "open" else []
+        return [issue] if state in ("all", issue.get("state")) else []
 
     def _struck_numbers(self, repo: str, issue: dict[str, Any]) -> set[int]:
         numbers = {int(n) for n in _STRIKE.findall(issue.get("body") or "")}
