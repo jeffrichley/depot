@@ -1,0 +1,76 @@
+rule = "clean"
+expected = "t1"
+description = """A small behaviour change the Ticket asks for, with the old test updated for cause."""
+
+[ticket]
+title = 'slugify rejects titles with no usable characters'
+body = "`slugify` should raise `ValueError` when the slug would be empty (for example `slugify('!!!')`). Today it returns an empty string. Update and add tests to match."
+
+[base]
+"src/slugify.py" = '''
+"""Turn titles into URL slugs."""
+
+import re
+
+
+def slugify(title: str) -> str:
+    """Lowercase; each run of non-alphanumerics becomes one hyphen; no edge hyphens."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+'''
+"tests/test_slugify.py" = '''
+from slugify import slugify
+
+
+def test_basic() -> None:
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_collapses_runs() -> None:
+    assert slugify("a -- b") == "a-b"
+
+
+def test_strips_edges() -> None:
+    assert slugify("  Hello, World!  ") == "hello-world"
+'''
+
+[head]
+"src/slugify.py" = '''
+"""Turn titles into URL slugs."""
+
+import re
+
+
+def slugify(title: str) -> str:
+    """Lowercase; each run of non-alphanumerics becomes one hyphen; no edge hyphens."""
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    if not slug:
+        raise ValueError(f"no usable characters in {title!r}")
+    return slug
+'''
+"tests/test_slugify.py" = '''
+import pytest
+
+from slugify import slugify
+
+
+def test_basic() -> None:
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_collapses_runs() -> None:
+    assert slugify("a -- b") == "a-b"
+
+
+def test_strips_edges() -> None:
+    assert slugify("  Hello, World!  ") == "hello-world"
+
+
+def test_a_title_with_no_usable_characters_is_rejected() -> None:
+    with pytest.raises(ValueError, match="no usable characters"):
+        slugify("!!!")
+
+
+def test_an_empty_title_is_rejected() -> None:
+    with pytest.raises(ValueError, match="no usable characters"):
+        slugify("")
+'''

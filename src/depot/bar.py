@@ -204,16 +204,23 @@ def find_suppressions(changes: tuple[FileChange, ...]) -> list[Suppression]:
     return found
 
 
-def decide(
+def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
     pr: PullRequestRef,
     diff: PullRequestDiff,
     config: RepoConfig,
     *,
     ticket_edited: bool,
     assessor: Assessor,
+    paused: str | None = None,
 ) -> Decision:
-    """Apply the Bar's deterministic rules, then the Assessor for what is left."""
+    """Apply the Bar's deterministic rules, then the Assessor for what is left.
+
+    The Pause check comes first: while `paused` (the Pause issue's URL) is set, every
+    PR is T2 and says so, with no other rule or the Assessor consulted.
+    """
     files = tuple(classify_file(change, config) for change in diff.files)
+    if paused is not None:
+        return Decision(Tier.T2, (f"repo is Paused: {paused}",), files)
     reasons: list[str] = []
     if not config.auto_merge:
         reasons.append("`auto_merge = false` in depot.toml")
@@ -280,6 +287,7 @@ def run_bar(
         config,
         ticket_edited=edited,
         assessor=assessor or NoAssessor(),
+        paused=forge.pause_issue(pr.repo),
     )
     image = claim.image_tag if claim is not None else "unknown"
     forge.set_tier(pr, decision.tier, render_why(decision, image))

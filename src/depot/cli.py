@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.table import Table
 
 from depot import image as sandbox_image
+from depot.assessor import PLAYBOOK
 from depot.check import Services, check_webhook, exit_code, run_checks
 from depot.config import (
     ConfigError,
@@ -28,10 +29,20 @@ from depot.config import (
     webhook_secret,
 )
 from depot.dispatch import Outcome, RunRefusedError, run_ticket
+from depot.evaluate import (
+    DEFAULT_CORPUS,
+    EvalError,
+    eval_exit_code,
+    load_corpus,
+    matrix,
+    run_corpus,
+)
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
 from depot.hoststate import FileHostState, HostState
+from depot.pause import PauseStep
 from depot.reverts import RevertScanStep
+from depot.runner.base import RunnerError
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
 from depot.upgrade import UpgradeError, upgrade_host
@@ -345,6 +356,10 @@ def watch(
                 executor=services.executor,
                 wake=wake,
             )
+            # The strike scan and the Pause tripwire run before the Merge lane, so a
+            # Pause opened this poll stops the lane in the same poll.
+            revert_scan = RevertScanStep()  # ticket #37
+            daemon.steps[:0] = [revert_scan, PauseStep(revert_scan.last)]  # ticket #38
             daemon.steps.extend(_poll_steps(services))
             stop = threading.Event()
             interval = _interval_reader(path)
@@ -406,7 +421,6 @@ def _start_webhook(  # noqa: PLR0913 - the pieces the receiver wires to
 def _poll_steps(services: Services) -> list[PollStep]:
     """The steps that follow the claim step, one line each as tickets add them."""
     return [
-        RevertScanStep(),  # ticket #37
         services.image_refresh or ImageRefresh(),  # ticket #40
     ]
 
@@ -422,6 +436,94 @@ def _interval_reader(path: Path) -> Callable[[], float]:
         return last
 
     return read
+
+
+# --- depot eval (ticket #32) ------------------------------------------------------------
+
+
+@app.command("eval")
+def eval_corpus(
+    ctx: typer.Context,
+    playbook: Annotated[
+        Path | None,
+        typer.Option("--playbook", help="A Playbook file to use instead of Depot's."),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model", help="The Assessor model ID to use instead of the pin."
+        ),
+    ] = None,
+    corpus: Annotated[
+        Path,
+        typer.Option("--corpus", help="The folder of fixture TOML files."),
+    ] = DEFAULT_CORPUS,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine output.")] = False,
+) -> None:
+    """Run the Assessor fixture corpus against the real model; print expected vs got.
+
+    Costs money and needs Docker and Claude auth, so it is outside the PR gate. Run it
+    before any Playbook or model change. Exit 0 when no expected-T2 fixture came back
+    T1 (T1 to T2 is reported, not failing), 1 when one did, 2 when the corpus or
+    Playbook is unusable.
+    """
+    try:
+        if playbook is not None and not playbook.is_file():
+            raise EvalError(f"no Playbook at {playbook}")
+        fixtures = load_corpus(corpus)
+        services = ctx.obj if isinstance(ctx.obj, Services) else None
+        rows = run_corpus(
+            fixtures,
+            runner=(services and services.runner) or WaystationRunner(),
+            model=model,
+            clock=(services and services.clock) or _real_clock,
+            playbook=playbook or PLAYBOOK,
+        )
+    except (EvalError, RunnerError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+
+    code = eval_exit_code(rows)
+    counts = matrix(rows)
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": code == 0,
+                    "matrix": counts,
+                    "fixtures": [
+                        {
+                            "name": r.fixture.name,
+                            "rule": r.fixture.rule,
+                            "expected": r.fixture.expected.value,
+                            "got": r.got.value,
+                            "missed": r.missed,
+                            "over_flagged": r.over_flagged,
+                        }
+                        for r in rows
+                    ],
+                }
+            )
+        )
+    else:
+        table = Table("fixture", "rule", "expected", "got", "result")
+        for r in rows:
+            result = (
+                "MISSED" if r.missed else "over-flagged" if r.over_flagged else "ok"
+            )
+            table.add_row(
+                r.fixture.name,
+                r.fixture.rule,
+                r.fixture.expected.value.upper(),
+                r.got.value.upper(),
+                result,
+            )
+        Console().print(table)
+        summary = Table("expected \\ got", "T1", "T2")
+        for expected, got in counts.items():
+            summary.add_row(expected.upper(), str(got["t1"]), str(got["t2"]))
+        Console().print(summary)
+    raise typer.Exit(code)
 
 
 # --- depot upgrade (ticket #40) ---------------------------------------------------------

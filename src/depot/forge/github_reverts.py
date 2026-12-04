@@ -247,6 +247,24 @@ class GitHubReverts:
             by_tier={t: TierCounts(**tally[t]) for t in Tier},
         )
 
+    def struck_prs(self, repo: str, since: datetime) -> list[PullRequestRef]:
+        """Auto-merged (T0/T1) Depot PRs merged since `since` that were reverted or harmed."""
+        linked = self._incident_links(repo)
+        struck: list[PullRequestRef] = []
+        for pull in self._closed_pulls(repo, since):
+            if not _is_merged_depot_pr(pull) or _when(pull["merged_at"]) < since:
+                continue
+            labels = _labels(pull)
+            if _tier(labels) is Tier.T2:
+                continue
+            if (
+                LABEL_REVERTED in labels
+                or LABEL_INCIDENT in labels
+                or pull["number"] in linked
+            ):
+                struck.append(PullRequestRef(repo=repo, number=pull["number"]))
+        return struck
+
     def _incident_links(self, repo: str) -> set[int]:
         """PR numbers named by an issue that carries `depot:incident`."""
         numbers: set[int] = set()
