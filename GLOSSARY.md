@@ -39,3 +39,15 @@ _Avoid_: prompt, policy
 **Escalation**:
 Routing a **Ticket** or a pull request to Jeff: the `depot:needs-jeff` label plus a notification.
 _Avoid_: handoff, flagging
+
+**Revert**:
+A later change that undoes a merged Depot pull request, whether Depot detects it or Jeff marks it.
+_Avoid_: rollback, backout
+
+**Incident**:
+A merged Depot pull request that Jeff marks as harmful but that was not reverted.
+_Avoid_: bug, regression (for this role)
+
+**Pause**:
+The state of a repo on the **Watch list** in which every pull request is T2 until Jeff clears it. A **Revert** or **Incident** on an auto-merged pull request triggers it.
+_Avoid_: freeze, kill switch
