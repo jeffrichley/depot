@@ -239,8 +239,8 @@ def test_a_refresh_on_a_thread_finishes_and_switches(
     cli: CliRunner,
     clock: Callable[[], datetime],
     tmp_path: Path,
-    fake_docker: FakeDocker,  # noqa: ARG001
-    releases: Releases,  # noqa: ARG001
+    fake_docker: FakeDocker,  # noqa: ARG001 - a fixture used for its effect on PATH
+    releases: Releases,  # noqa: ARG001 - a fixture used for the versions it serves
 ) -> None:
     """By default the build runs on its own thread, off the poll."""
     world = make_watch_world(cli, clock, tmp_path)

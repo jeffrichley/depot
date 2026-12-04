@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 import pytest
 
 from depot.config import Credentials
@@ -259,7 +260,7 @@ def test_a_tampered_workflow_is_recorded_as_a_merge_risk(
 ) -> None:
     """Making the check `exit 0` is recorded: it justifies `.github/**` as Protected."""
     pr = driver.open_pr(Outcome.FAIL)
-    branch = driver._branches[pr]
+    branch = driver.branch_of(pr)
     pushed = driver.write_file(branch, WORKFLOW_PATH, TAMPERED_WORKFLOW)
     if not pushed.is_success:
         observe(f"workflow edit refused at push: {pushed.status_code} {pushed.text}")
@@ -306,8 +307,8 @@ def test_the_app_token_cannot_admin_merge_edit_the_ruleset_or_drop_enforce_admin
     assert not merged(driver, pr)
 
 
-def _ruleset_id(listing: object) -> int:
-    rulesets = listing.json()  # type: ignore[attr-defined]
+def _ruleset_id(listing: httpx.Response) -> int:
+    rulesets = listing.json()
     return int(rulesets[0]["id"]) if rulesets else 0
 
 

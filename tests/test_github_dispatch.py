@@ -47,7 +47,7 @@ class FakeIssues:
         self.comments.append(comment)
         return comment
 
-    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911 - a request router
         path, method = request.url.path, request.method
         if path.endswith("/installation"):
             return httpx.Response(200, json={"id": 7})
@@ -198,7 +198,7 @@ def test_a_claim_loses_to_an_older_claim_comment_and_withdraws_itself(
         issues.add_comment("<!-- depot -->\n<!-- depot:claim run=bbbb2222 -->\nrival")
         return ticket
 
-    forge.get_ticket = rival_wins_the_race  # type: ignore[method-assign]
+    forge.get_ticket = rival_wins_the_race  # type: ignore[method-assign]  # inject a rival claim mid-race
 
     with pytest.raises(AlreadyClaimedError):
         forge.claim_ticket(REPO, 5, claim())

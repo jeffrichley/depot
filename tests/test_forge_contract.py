@@ -118,16 +118,16 @@ def github_new_ticket(forge: GitHubForge, repo: str) -> int:
 def github_new_branch(forge: GitHubForge, repo: str, number: int) -> str:
     """Push a branch with one commit to the proving ground (live leg only)."""
     token = forge.write_token(repo).value
-    base = forge._request("GET", f"/repos/{repo}", token).json()["default_branch"]  # noqa: SLF001
-    sha = forge._request("GET", f"/repos/{repo}/git/ref/heads/{base}", token)  # noqa: SLF001
+    base = forge._request("GET", f"/repos/{repo}", token).json()["default_branch"]  # noqa: SLF001 - test helper beside the adapter
+    sha = forge._request("GET", f"/repos/{repo}/git/ref/heads/{base}", token)  # noqa: SLF001 - test helper beside the adapter
     branch = f"depot/{number}-{os.urandom(4).hex()}"
-    forge._request(  # noqa: SLF001
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
         "POST",
         f"/repos/{repo}/git/refs",
         token,
         json={"ref": f"refs/heads/{branch}", "sha": sha.json()["object"]["sha"]},
     ).raise_for_status()
-    forge._request(  # noqa: SLF001
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
         "PUT",
         f"/repos/{repo}/contents/contract-{branch.rsplit('-', 1)[1]}.txt",
         token,
@@ -159,7 +159,7 @@ def github_close_pr(forge: GitHubForge, pr: PullRequest) -> None:
 
 def github_clear_escalation(forge: GitHubForge, repo: str, number: int) -> None:
     """Remove `depot:needs-jeff` from a Ticket as Jeff would (live leg only)."""
-    forge._request(  # noqa: SLF001
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
         "DELETE",
         f"/repos/{repo}/issues/{number}/labels/depot%3Aneeds-jeff",
         forge.write_token(repo).value,
@@ -176,21 +176,21 @@ def github_merged_pr(
 ) -> PullRequestRef:
     """Open a PR from a new `branch` with one commit and squash-merge it (live leg only)."""
     token = forge.write_token(repo).value
-    base = forge._request("GET", f"/repos/{repo}", token).json()["default_branch"]  # noqa: SLF001
-    sha = forge._request("GET", f"/repos/{repo}/git/ref/heads/{base}", token)  # noqa: SLF001
-    forge._request(  # noqa: SLF001
+    base = forge._request("GET", f"/repos/{repo}", token).json()["default_branch"]  # noqa: SLF001 - test helper beside the adapter
+    sha = forge._request("GET", f"/repos/{repo}/git/ref/heads/{base}", token)  # noqa: SLF001 - test helper beside the adapter
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
         "POST",
         f"/repos/{repo}/git/refs",
         token,
         json={"ref": f"refs/heads/{branch}", "sha": sha.json()["object"]["sha"]},
     ).raise_for_status()
-    forge._request(  # noqa: SLF001
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
         "PUT",
         f"/repos/{repo}/contents/contract-{branch.replace('/', '-')}.txt",
         token,
         json={"message": message or title, "content": "aGk=", "branch": branch},
     ).raise_for_status()
-    pull = forge._request(  # noqa: SLF001
+    pull = forge._request(  # noqa: SLF001 - test helper beside the adapter
         "POST",
         f"/repos/{repo}/pulls",
         token,
@@ -198,7 +198,7 @@ def github_merged_pr(
     )
     pull.raise_for_status()
     number = int(pull.json()["number"])
-    forge._request(  # noqa: SLF001
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
         "PUT",
         f"/repos/{repo}/pulls/{number}/merge",
         token,
@@ -210,7 +210,7 @@ def github_merged_pr(
 def github_revert(forge: GitHubForge, pr: PullRequestRef, kind: str) -> None:
     """Revert `pr` by a git revert commit or a Revert-button PR (live leg only)."""
     token = forge.write_token(pr.repo).value
-    merge = forge._request("GET", f"/repos/{pr.repo}/pulls/{pr.number}", token).json()  # noqa: SLF001
+    merge = forge._request("GET", f"/repos/{pr.repo}/pulls/{pr.number}", token).json()  # noqa: SLF001 - test helper beside the adapter
     branch = f"revert/{pr.number}-{kind}-{os.urandom(3).hex()}"
     if kind == "commit":
         message = f"Revert change\n\nThis reverts commit {merge['merge_commit_sha']}."
@@ -229,7 +229,7 @@ def github_revert(forge: GitHubForge, pr: PullRequestRef, kind: str) -> None:
 
 def github_hand_mark(forge: GitHubForge, pr: PullRequestRef, kind: str) -> None:
     """Put `depot:reverted` or `depot:incident` on `pr` as Jeff would (live leg only)."""
-    forge._request(  # noqa: SLF001
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
         "POST",
         f"/repos/{pr.repo}/issues/{pr.number}/labels",
         forge.write_token(pr.repo).value,

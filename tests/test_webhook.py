@@ -75,7 +75,7 @@ def post(
         f"http://127.0.0.1:{port}/", data=body, headers=headers, method="POST"
     )
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310 - loopback http
             return int(response.status)
     except urllib.error.HTTPError as error:
         return error.code
@@ -175,7 +175,7 @@ def test_the_events_that_change_a_poll_wake_it(
     full = {
         **payload,
         "repository": {"full_name": REPO, **payload.get("repository", {})},
-    }  # type: ignore[call-overload]
+    }  # type: ignore[call-overload]  # payload values are `object`; `repository` is a dict in every case
 
     _, statuses = deliver_during_watch(world, lambda port: [post(port, event, full)])
 
@@ -204,7 +204,7 @@ def test_other_events_are_acknowledged_but_wake_nothing(
     full = {
         **payload,
         "repository": {"full_name": REPO, **payload.get("repository", {})},
-    }  # type: ignore[call-overload]
+    }  # type: ignore[call-overload]  # payload values are `object`; `repository` is a dict in every case
 
     _, statuses = deliver_during_watch(world, lambda port: [post(port, event, full)])
 
@@ -224,7 +224,7 @@ def test_a_signed_body_that_is_not_json_is_a_bad_request(world: WatchWorld) -> N
             method="POST",
         )
         try:
-            urllib.request.urlopen(request, timeout=5)  # noqa: S310
+            urllib.request.urlopen(request, timeout=5)  # noqa: S310 - loopback http
         except urllib.error.HTTPError as error:
             return [error.code]
         return [200]
@@ -353,13 +353,12 @@ def test_a_ticket_labelled_between_polls_is_claimed_by_the_woken_poll(
     world: WatchWorld,
 ) -> None:
     """The wake leads to a poll, and the poll finds the Ticket on GitHub."""
-    code, _ = deliver_during_watch(
-        world,
-        lambda port: [
-            world.add_ticket(1),  # type: ignore[func-returns-value]
-            post(port, "issues", labeled()),
-        ][1:],
-    )
+
+    def label_then_deliver(port: int) -> list[int]:
+        world.add_ticket(1)
+        return [post(port, "issues", labeled())]
+
+    code, _ = deliver_during_watch(world, label_then_deliver)
 
     assert code == 0
     assert world.wake.triggers == 1

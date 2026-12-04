@@ -370,7 +370,7 @@ def make_daemon(world: WatchWorld, **kwargs: object) -> Daemon:
         host_name=world.host_name,
         host_state=world.host_state,
         clock=world.clock,
-        **kwargs,  # type: ignore[arg-type]
+        **kwargs,  # type: ignore[arg-type]  # the Daemon keyword arguments in every caller
     )
 
 
