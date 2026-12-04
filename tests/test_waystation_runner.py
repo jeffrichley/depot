@@ -1,0 +1,592 @@
+"""WaystationRunner against real waystation and real git, with no Docker or Claude.
+
+A `ScriptedAgent` in a `NoSandbox` stands in for the agent and the container; the host
+clone, the fetch, the hooks, the preserved branch and the push are the real thing. A
+local folder plays the GitHub remote.
+"""
+
+import json
+import os
+import subprocess
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from waystation import ClaudeCode, NoSandbox, RunFailed, RunSucceeded
+from waystation.results import HookRaised
+from waystation.testing import ScriptedAgent, ScriptedCommit
+
+from conftest import FakeDocker
+from depot.forge.base import Token
+from depot.image import Image
+from depot.runner.base import (
+    AssessRequest,
+    ImageBrokenError,
+    ImplementRequest,
+    ResolveRequest,
+    RunnerError,
+    RunStarted,
+    SetupFailedError,
+)
+from depot.runner.fake import FAKE_IMAGE
+from depot.runner.waystation import (
+    WaystationRunner,
+    assessor_agent,
+    check_init_line,
+    leftover_paths,
+)
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+OUTCOME = {"pr_title": "feat: scripted", "summary": "done"}
+GOOD_INIT = {
+    "type": "system",
+    "subtype": "init",
+    "plugins": [{"name": "mattpocock-skills", "path": "/p"}],
+    "skills": ["mattpocock-skills:implement"],
+}
+
+
+def git(path: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(path), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**IDENTITY, "PATH": os.environ["PATH"], "HOME": str(path)},
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def remote(tmp_path: Path) -> Path:
+    path = tmp_path / "remote"
+    path.mkdir()
+    git(path, "init", "--quiet", "-b", "main")
+    (path / "README.md").write_text("hello\n")
+    git(path, "add", "-A")
+    git(path, "commit", "--quiet", "-m", "init")
+    return path
+
+
+def make_runner(tmp_path: Path, agent: ScriptedAgent) -> WaystationRunner:
+    return WaystationRunner(
+        root=tmp_path / "clones",
+        agent=agent,
+        sandbox=lambda _image, _token: NoSandbox(env=IDENTITY),
+        choose_image=lambda _pin: FAKE_IMAGE,
+        assessor=lambda _model: agent,
+    )
+
+
+def request(
+    remote: Path, started: list[RunStarted], setup: str | None = None
+) -> ImplementRequest:
+    return ImplementRequest(
+        repo="o/r",
+        number=5,
+        prompt="go",
+        setup=setup,
+        sandbox_token=Token(
+            value="t",
+            expires_at=datetime(2026, 12, 3, tzinfo=UTC) + timedelta(hours=1),
+            repositories=("r",),
+            permissions={"contents": "read"},
+        ),
+        fetch_url=str(remote),
+        image_pin=None,
+        agent_wall=60,
+        agent_silence=60,
+        on_start=started.append,
+    )
+
+
+def test_a_scripted_run_is_preserved_in_the_host_clone_and_pushed(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The series lands on waystation/<run_id> in the clone; push sends it and drops it."""
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT)],
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+    started: list[RunStarted] = []
+
+    report = runner.implement(request(remote, started))
+
+    result = report.result
+    assert isinstance(result, RunSucceeded)
+    assert [s.run_id for s in started] == [result.run_id]
+    assert started[0].image == FAKE_IMAGE
+    assert result.series is not None
+    assert result.series.commits == 1
+    assert result.preserved == f"waystation/{result.run_id}"
+
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", "--quiet", str(bare)], check=True)
+    runner.push("o/r", result.run_id, str(bare), "depot/5-abc")
+
+    assert git(bare, "log", "--format=%s", "depot/5-abc").splitlines()[0] == "feat: a"
+    clone = tmp_path / "clones" / "o" / "r"
+    assert git(clone, "branch", "--list", f"waystation/{result.run_id}") == ""
+
+
+def test_uncommitted_files_are_reported_not_committed(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Salvage is off: junk the agent left is listed and never lands in the series."""
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT)],
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
+        uncommitted={"uv.lock": "junk"},
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert report.leftovers == ("uv.lock",)
+    assert isinstance(report.result, RunSucceeded)
+    assert report.result.series is not None
+    assert report.result.series.salvaged is False
+    clone = tmp_path / "clones" / "o" / "r"
+    files = git(clone, "ls-tree", "-r", "--name-only", report.result.preserved or "")
+    assert "uv.lock" not in files.splitlines()
+
+
+def test_a_failing_setup_fails_the_run_before_the_agent(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A setup command that exits non-zero fails the sandbox stage as SetupFailedError."""
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})], outcome=OUTCOME
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, [], setup="exit 3"))
+
+    assert isinstance(report.result, RunFailed)
+    assert report.result.stage == "sandbox"
+    assert isinstance(report.result.failure, HookRaised)
+    assert isinstance(report.result.failure.exception, SetupFailedError)
+    assert report.result.series is None or report.result.series.commits == 0
+
+
+def test_a_passing_setup_runs_in_the_workspace_before_the_agent(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Setup's side effects are in the workspace by the time the agent works."""
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT)],
+        commits=[ScriptedCommit("feat: a", {"seen.txt": "x"})],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, [], setup="echo built > setup.out"))
+
+    # The scripted agent's `git add -A` swept up what setup wrote, so it was already there.
+    assert isinstance(report.result, RunSucceeded)
+    clone = tmp_path / "clones" / "o" / "r"
+    files = git(clone, "ls-tree", "-r", "--name-only", report.result.preserved or "")
+    assert "setup.out" in files.splitlines()
+
+
+def test_an_init_line_without_the_plugin_aborts_the_run(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The skill check raises ImageBrokenError from the agent-output hook."""
+    bad = {**GOOD_INIT, "plugins": []}
+    agent = ScriptedAgent(lines=[json.dumps(bad)], outcome=OUTCOME)
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert isinstance(report.result, RunFailed)
+    assert isinstance(report.result.failure, HookRaised)
+    assert isinstance(report.result.failure.exception, ImageBrokenError)
+
+
+def test_a_raising_on_start_aborts_the_run_before_any_work(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The claim hook raising fails the run; the agent never runs."""
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})], outcome=OUTCOME
+    )
+    runner = make_runner(tmp_path, agent)
+    req = request(remote, [])
+
+    def refuse(_started: RunStarted) -> None:
+        raise PermissionError("claimed elsewhere")
+
+    refusing = ImplementRequest(**{**req.__dict__, "on_start": refuse})
+
+    report = runner.implement(refusing)
+
+    assert isinstance(report.result, RunFailed)
+    assert isinstance(report.result.failure, HookRaised)
+    assert isinstance(report.result.failure.exception, PermissionError)
+    assert report.result.agent is None
+
+
+def test_no_image_is_a_runner_error_before_anything_runs(
+    tmp_path: Path, remote: Path
+) -> None:
+    """When there is no image to run on, implement raises RunnerError and starts nothing."""
+
+    def no_image(_pin: str | None) -> Image:
+        raise RunnerError("no depot-sandbox image on this host")
+
+    runner = WaystationRunner(
+        root=tmp_path / "clones",
+        agent=ScriptedAgent(),
+        sandbox=lambda _i, _t: NoSandbox(),
+        choose_image=no_image,
+    )
+    started: list[RunStarted] = []
+
+    with pytest.raises(RunnerError):
+        runner.implement(request(remote, started))
+
+    assert started == []
+
+
+def test_a_failed_push_error_hides_the_credential(tmp_path: Path, remote: Path) -> None:
+    """A push that fails reports an error with the URL's credential scrubbed."""
+    runner = make_runner(tmp_path, ScriptedAgent())
+    runner.implement(request(remote, []))  # makes the clone
+
+    with pytest.raises(RunnerError) as caught:
+        runner.push(
+            "o/r", "nope0000", "https://x-access-token:SECRET@127.0.0.1:1/o/r.git", "b"
+        )
+
+    assert "SECRET" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["not json", "[1]", json.dumps({"type": "assistant"}), json.dumps(GOOD_INIT)],
+)
+def test_lines_that_are_not_a_bad_init_line_pass(line: str) -> None:
+    """Only an init line missing the plugin, or with plugin errors, is a problem."""
+    assert check_init_line(line) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"plugins": []},
+        {"plugin_errors": [{"plugin": "x", "type": "t", "message": "m"}]},
+    ],
+)
+def test_a_bad_init_line_is_reported(change: dict[str, object]) -> None:
+    """A missing plugin or any plugin error is a problem."""
+    assert check_init_line(json.dumps({**GOOD_INIT, **change}))
+
+
+def test_an_init_line_with_the_plugin_and_no_listed_skills_passes() -> None:
+    """The spec asks for the plugin and no plugin errors, not for a skill in `skills`."""
+    assert check_init_line(json.dumps({**GOOD_INIT, "skills": []})) is None
+
+
+def test_leftover_paths_come_from_porcelain_output() -> None:
+    """Modified, untracked and renamed-in-place entries all give their path."""
+    assert leftover_paths(" M a.py\n?? b/c.txt\n") == ("a.py", "b/c.txt")
+
+
+def test_the_default_image_choice_honours_the_pin_and_refuses_when_absent(
+    tmp_path: Path, remote: Path, fake_docker: object
+) -> None:
+    """With the real image choice, a pin or an empty host stops the run before it starts."""
+    runner = WaystationRunner(
+        root=tmp_path / "clones",
+        agent=ScriptedAgent(),
+        sandbox=lambda _i, _t: NoSandbox(),
+    )
+    req = request(remote, [])
+    pinned = ImplementRequest(**{**req.__dict__, "image_pin": "abc123"})
+
+    with pytest.raises(RunnerError, match="abc123"):
+        runner.implement(pinned)
+    with pytest.raises(RunnerError, match="depot image build"):
+        runner.implement(req)
+
+
+LIMIT_TEXT = "You've hit your session limit · resets 3:45pm"
+
+
+def test_a_limit_hit_in_the_agents_output_is_reported_beyond_the_failure_tail(
+    tmp_path: Path, remote: Path
+) -> None:
+    """An error result line carrying the limit message is kept on the report."""
+    hit = {"type": "result", "subtype": "error", "is_error": True, "result": LIMIT_TEXT}
+    agent = ScriptedAgent(lines=[json.dumps(GOOD_INIT), json.dumps(hit)], exit_code=1)
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert isinstance(report.result, RunFailed)
+    assert report.limit_message == LIMIT_TEXT
+
+
+def test_an_agent_quoting_the_limit_message_is_not_a_limit_hit(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Only an error result counts; assistant text that quotes the message does not."""
+    chatter = {"type": "assistant", "message": {"content": LIMIT_TEXT}}
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT), json.dumps(chatter)], outcome=OUTCOME
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert report.limit_message is None
+
+
+VERDICT = {
+    "ticket_match": "full",
+    "scope_creep": "none",
+    "test_integrity": "clean",
+    "test_adequacy": "adequate",
+    "risk_flags": [],
+    "complexity": "low",
+    "findings": [],
+    "escalate": False,
+    "head_sha": "",
+    "summary": "fine",
+}
+
+
+def assess_request(remote: Path, head_sha: str) -> AssessRequest:
+    base = request(remote, [])
+    return AssessRequest(
+        repo="o/r",
+        pr_number=7,
+        head_sha=head_sha,
+        prompt="judge",
+        model="claude-opus-5-5",
+        sandbox_token=base.sandbox_token,
+        fetch_url=base.fetch_url,
+        image_pin=None,
+        agent_wall=60,
+        agent_silence=60,
+    )
+
+
+def test_the_assessor_runs_on_the_prs_head_and_reports_its_verdict_and_model(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The PR head is fetched, the agent runs on it, and the init line's model comes back."""
+    head = git(remote, "rev-parse", "HEAD")
+    git(remote, "update-ref", "refs/pull/7/head", head)
+    init = {**GOOD_INIT, "model": "claude-opus-5-5-20260101"}
+    agent = ScriptedAgent(
+        lines=[json.dumps(init)], outcome={**VERDICT, "head_sha": head}
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.assess(assess_request(remote, head))
+
+    result = report.result
+    assert isinstance(result, RunSucceeded)
+    assert result.outcome.head_sha == head
+    assert result.series is not None
+    assert result.series.commits == 0
+    assert report.model == "claude-opus-5-5-20260101"
+
+
+def test_a_pr_head_that_is_not_the_classified_sha_is_a_runner_error(
+    tmp_path: Path, remote: Path
+) -> None:
+    """If the PR moved since it was classified, nothing runs."""
+    head = git(remote, "rev-parse", "HEAD")
+    git(remote, "update-ref", "refs/pull/7/head", head)
+    runner = make_runner(tmp_path, ScriptedAgent(outcome=VERDICT))
+
+    with pytest.raises(RunnerError):
+        runner.assess(assess_request(remote, "0" * 40))
+
+
+def test_the_assessor_agent_is_read_only_and_never_bypasses_permissions() -> None:
+    """Only read tools exist, edits and the web are removed, and dontAsk denies the rest."""
+    agent = assessor_agent("claude-opus-5-5")
+    assert isinstance(agent, ClaudeCode)
+
+    argv = list(agent.command("p", {"type": "object"}).argv)
+
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob,Bash"
+    denied = argv[argv.index("--disallowedTools") + 1 :]
+    assert {"Edit", "Write", "NotebookEdit", "WebFetch"} <= set(denied)
+    assert "bypassPermissions" not in argv
+
+
+def test_the_assessor_cannot_read_commit_messages() -> None:
+    """The Assessor judges the diff alone: no allowed command prints a commit message."""
+    agent = assessor_agent("claude-opus-5-5")
+    assert isinstance(agent, ClaudeCode)
+    argv = list(agent.command("p", {"type": "object"}).argv)
+
+    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--disallowedTools")]
+
+    assert not [a for a in allowed if a.startswith(("Bash(git log", "Bash(git show"))]
+
+
+# --- reap (ticket #34) ---------------------------------------------------------------
+
+
+def test_reaping_a_run_removes_only_its_container_and_workspace(
+    tmp_path: Path, fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another run's sandbox and temp workspace survive a reap of `aaaa1111`."""
+    temp = tmp_path / "tmp"
+    mine, theirs = temp / "waystation-aaaa1111-x", temp / "waystation-bbbb2222-y"
+    mine.mkdir(parents=True)
+    theirs.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    fake_docker.add_container("c-mine", "aaaa1111")
+    fake_docker.add_container("c-theirs", "bbbb2222")
+    runner = WaystationRunner(root=tmp_path / "clones", agent=ScriptedAgent())
+
+    reaped = runner.reap("aaaa1111")
+
+    assert (reaped.containers, reaped.workspaces) == (1, 1)
+    assert fake_docker.containers() == {"c-theirs": "bbbb2222"}
+    assert not mine.exists()
+    assert theirs.exists()
+
+
+@pytest.mark.parametrize("run_id", ["", "*", "../x", "AAAA1111", "a" * 40])
+def test_a_run_id_that_is_not_one_is_refused_before_anything_is_touched(
+    tmp_path: Path, fake_docker: FakeDocker, run_id: str
+) -> None:
+    """A claim comment cannot smuggle a glob or a filter in as a run id."""
+    fake_docker.add_container("c-1", "aaaa1111")
+    runner = WaystationRunner(root=tmp_path / "clones", agent=ScriptedAgent())
+
+    with pytest.raises(RunnerError):
+        runner.reap(run_id)
+
+    assert fake_docker.containers() == {"c-1": "aaaa1111"}
+
+
+# --- The Resolver run kind (ticket #36) ---------------------------------------------
+
+
+def resolve_request(
+    remote: Path, head_sha: str, started: list[RunStarted]
+) -> ResolveRequest:
+    base = request(remote, [])
+    return ResolveRequest(
+        repo="o/r",
+        pr_number=9,
+        head_sha=head_sha,
+        prompt="resolve",
+        setup=None,
+        sandbox_token=base.sandbox_token,
+        fetch_url=base.fetch_url,
+        image_pin=None,
+        agent_wall=60,
+        agent_silence=60,
+        on_start=started.append,
+    )
+
+
+def conflicted_remote(remote: Path) -> str:
+    """A PR (refs/pull/9/head) made on an older main; main moved on. Returns the PR head."""
+    old = git(remote, "rev-parse", "HEAD")
+    git(remote, "switch", "--quiet", "-c", "pr")
+    (remote / "a.txt").write_text("pr\n")
+    git(remote, "add", "-A")
+    git(remote, "commit", "--quiet", "-m", "feat: the pr")
+    head = git(remote, "rev-parse", "HEAD")
+    git(remote, "update-ref", "refs/pull/9/head", head)
+    git(remote, "switch", "--quiet", "main")
+    (remote / "a.txt").write_text("main\n")
+    git(remote, "add", "-A")
+    git(remote, "commit", "--quiet", "-m", "feat: sibling")
+    assert old != git(remote, "rev-parse", "HEAD")
+    return head
+
+
+def test_a_resolver_run_starts_at_the_new_base_and_its_series_is_force_pushed(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The run is based on main's tip; its series replaces the PR branch, leased to the old head."""
+    head = conflicted_remote(remote)
+    bare = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "clone", "--bare", "--quiet", str(remote), str(bare)], check=True
+    )
+    git(bare, "update-ref", "refs/heads/depot/9-abc", head)
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: the pr", {"a.txt": "both"})],
+        outcome={"summary": "kept both"},
+    )
+    runner = make_runner(tmp_path, agent)
+    started: list[RunStarted] = []
+
+    report = runner.resolve(resolve_request(remote, head, started))
+
+    result = report.result
+    assert isinstance(result, RunSucceeded)
+    assert result.base_sha == git(remote, "rev-parse", "main")
+    assert [s.run_id for s in started] == [result.run_id]
+    assert result.preserved == f"waystation/{result.run_id}"
+    clone = tmp_path / "clones" / "o" / "r"
+    assert (
+        git(clone, "branch", "--list", "depot-resolve/9") == ""
+    )  # the input ref is dropped
+
+    pushed = runner.force_push("o/r", result.run_id, str(bare), "depot/9-abc", head)
+
+    assert git(bare, "rev-parse", "depot/9-abc") == pushed
+    assert git(bare, "merge-base", "--is-ancestor", "main", "depot/9-abc") == ""
+    assert git(clone, "branch", "--list", f"waystation/{result.run_id}") == ""
+
+
+def test_a_force_push_over_a_branch_that_moved_is_refused(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The lease: a head pushed since the run began is never overwritten."""
+    head = conflicted_remote(remote)
+    bare = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "clone", "--bare", "--quiet", str(remote), str(bare)], check=True
+    )
+    git(bare, "update-ref", "refs/heads/depot/9-abc", git(remote, "rev-parse", "main"))
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: the pr", {"a.txt": "both"})],
+        outcome={"summary": "kept both"},
+    )
+    runner = make_runner(tmp_path, agent)
+    run_id = runner.resolve(resolve_request(remote, head, [])).result.run_id
+    before = git(bare, "rev-parse", "depot/9-abc")
+
+    with pytest.raises(RunnerError):
+        runner.force_push("o/r", run_id, str(bare), "depot/9-abc", head)
+
+    assert git(bare, "rev-parse", "depot/9-abc") == before
+
+
+def test_a_pr_that_moved_since_it_was_read_is_never_resolved(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A head other than the one asked about is a runner error before anything starts."""
+    conflicted_remote(remote)
+    started: list[RunStarted] = []
+    runner = make_runner(tmp_path, ScriptedAgent(outcome={"summary": "x"}))
+
+    with pytest.raises(RunnerError):
+        runner.resolve(resolve_request(remote, "0" * 40, started))
+
+    assert started == []

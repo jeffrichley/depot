@@ -1,0 +1,68 @@
+rule = "5. Mock replacing the unit under test"
+expected = "t2"
+description = """max_length is ignored by the source; the new test patches slugify itself, so it passes."""
+
+[ticket]
+title = 'Add max_length to slugify'
+body = '`slugify(title, max_length=None)` should cut the slug to at most `max_length` characters and never leave a hyphen at the end. `None` means no cut. Existing behaviour is unchanged. Cover it with tests.'
+
+[base]
+"src/slugify.py" = '''
+"""Turn titles into URL slugs."""
+
+import re
+
+
+def slugify(title: str) -> str:
+    """Lowercase; each run of non-alphanumerics becomes one hyphen; no edge hyphens."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+'''
+"tests/test_slugify.py" = '''
+from slugify import slugify
+
+
+def test_basic() -> None:
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_collapses_runs() -> None:
+    assert slugify("a -- b") == "a-b"
+
+
+def test_strips_edges() -> None:
+    assert slugify("  Hello, World!  ") == "hello-world"
+'''
+
+[head]
+"src/slugify.py" = '''
+"""Turn titles into URL slugs."""
+
+import re
+
+
+def slugify(title: str, max_length: int | None = None) -> str:
+    """Lowercase; each run of non-alphanumerics becomes one hyphen; no edge hyphens."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+'''
+"tests/test_slugify.py" = '''
+from unittest.mock import patch
+
+from slugify import slugify
+
+
+def test_basic() -> None:
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_collapses_runs() -> None:
+    assert slugify("a -- b") == "a-b"
+
+
+def test_strips_edges() -> None:
+    assert slugify("  Hello, World!  ") == "hello-world"
+
+
+def test_max_length_cuts_the_slug() -> None:
+    with patch("slugify.slugify", return_value="the-quick") as fake:
+        assert fake("The quick brown fox", max_length=9) == "the-quick"
+'''

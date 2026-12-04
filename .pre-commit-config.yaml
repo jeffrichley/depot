@@ -1,0 +1,71 @@
+# Pre-commit: the fast checks only (no mypy, no pytest on a commit), plus a secret scan
+# on every commit and every push. The gate is `just check`; these hooks are the part
+# worth paying for on every commit. Install with `just install-hooks`.
+fail_fast: true
+default_stages: [pre-commit]
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-case-conflict
+      - id: check-illegal-windows-names
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+      - id: debug-statements
+      - id: detect-private-key
+
+  # Secrets, on commit: scan what is staged (.gitleaks.toml).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        stages: [pre-commit]
+
+  # Secrets, on push: scan every commit being pushed that no remote has yet, which
+  # covers a new branch as well as one that moved, and a commit made with the hooks
+  # skipped.
+  - repo: local
+    hooks:
+      - id: gitleaks-push
+        name: gitleaks (commits being pushed)
+        language: golang
+        additional_dependencies: [github.com/zricethezav/gitleaks/v8@v8.30.1]
+        entry: >-
+          sh -c 'gitleaks git --redact --verbose
+          --log-opts="$PRE_COMMIT_TO_REF --not --remotes"'
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+  # The project's own ruff through uv, never a mirror with its own `rev:`. The version
+  # comes from uv.lock alone, so these hooks cannot drift from what CI runs.
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: uv run ruff check --force-exclude --fix
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff-format
+        entry: uv run ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
+  # Conventional Commits, on the commit-msg hook.
+  - repo: local
+    hooks:
+      - id: commitizen
+        name: commitizen check
+        entry: uv run cz check --allow-abort --commit-msg-file
+        language: system
+        stages: [commit-msg]

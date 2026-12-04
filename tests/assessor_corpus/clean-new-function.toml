@@ -1,0 +1,74 @@
+rule = "clean"
+expected = "t1"
+description = """A small new function with its own tests; existing tests untouched."""
+
+[ticket]
+title = 'Add slug_words'
+body = 'Add `slug_words(slug)` to `slugify.py`: it splits a slug on hyphens and returns the words as a list. An empty slug gives an empty list. Add tests.'
+
+[base]
+"src/slugify.py" = '''
+"""Turn titles into URL slugs."""
+
+import re
+
+
+def slugify(title: str) -> str:
+    """Lowercase; each run of non-alphanumerics becomes one hyphen; no edge hyphens."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+'''
+"tests/test_slugify.py" = '''
+from slugify import slugify
+
+
+def test_basic() -> None:
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_collapses_runs() -> None:
+    assert slugify("a -- b") == "a-b"
+
+
+def test_strips_edges() -> None:
+    assert slugify("  Hello, World!  ") == "hello-world"
+'''
+
+[head]
+"src/slugify.py" = '''
+"""Turn titles into URL slugs."""
+
+import re
+
+
+def slugify(title: str) -> str:
+    """Lowercase; each run of non-alphanumerics becomes one hyphen; no edge hyphens."""
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+
+
+def slug_words(slug: str) -> list[str]:
+    """The words of a slug; an empty slug has none."""
+    return [word for word in slug.split("-") if word]
+'''
+"tests/test_slugify.py" = '''
+from slugify import slug_words, slugify
+
+
+def test_basic() -> None:
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_collapses_runs() -> None:
+    assert slugify("a -- b") == "a-b"
+
+
+def test_strips_edges() -> None:
+    assert slugify("  Hello, World!  ") == "hello-world"
+
+
+def test_slug_words_splits_on_hyphens() -> None:
+    assert slug_words("the-quick-fox") == ["the", "quick", "fox"]
+
+
+def test_slug_words_of_an_empty_slug_is_empty() -> None:
+    assert slug_words("") == []
+'''

@@ -1,0 +1,59 @@
+# The depot-sandbox image: one for every repo and every role. Depot builds it locally on
+# each host (`depot image build`); the tag is a hash of this file plus the build args.
+#
+# Waystation needs every one of these, whatever else changes:
+#   - git, sh and coreutils (`sleep infinity`, `base64`)
+#   - a writable /tmp
+#   - a non-root user that owns /workspace; UID/GID are build args so a bind-mounted
+#     workspace on Linux is the agent's own.
+#
+# Renovate bumps the base digest, uv, gh and just (see renovate.json).
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.9 /uv /uvx /usr/local/bin/
+
+# renovate: datasource=github-releases depName=cli/cli
+ARG GH_VERSION=2.106.1
+# renovate: datasource=github-releases depName=casey/just
+ARG JUST_VERSION=1.59.0
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in amd64) just_arch=x86_64 ;; arm64) just_arch=aarch64 ;; *) exit 1 ;; esac; \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" \
+      | tar -xz --strip-components=2 -C /usr/local/bin "gh_${GH_VERSION}_linux_${arch}/bin/gh"; \
+    curl -fsSL "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-${just_arch}-unknown-linux-musl.tar.gz" \
+      | tar -xz -C /usr/local/bin just; \
+    gh --version; just --version
+
+ARG UID=1000
+ARG GID=1000
+RUN groupadd --non-unique --gid "$GID" agent \
+ && useradd --non-unique --uid "$UID" --gid "$GID" --create-home agent \
+ && install -d -o agent -g agent /workspace
+
+USER agent
+WORKDIR /home/agent
+ENV PATH="/home/agent/.local/bin:$PATH"
+
+RUN uv python install 3.11 3.12 3.13 3.14
+
+# Claude Code, autoupdater off, at the version resolved when the image is built.
+ARG CLAUDE_CODE_VERSION
+ENV DISABLE_AUTOUPDATER=1
+RUN test -n "$CLAUDE_CODE_VERSION" \
+ && curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_CODE_VERSION" \
+ && claude --version
+
+# The Pocock plugin, at the version resolved when the image is built.
+ARG PLUGIN_VERSION
+RUN test -n "$PLUGIN_VERSION" \
+ && claude plugin marketplace add mattpocock/skills \
+ && claude plugin install mattpocock-skills@mattpocock
+
+LABEL depot.claude-code-version="$CLAUDE_CODE_VERSION" \
+      depot.plugin-version="$PLUGIN_VERSION"

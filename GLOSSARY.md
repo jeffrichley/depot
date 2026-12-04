@@ -12,6 +12,22 @@ _Avoid_: task, job, work item
 A comment on a **Ticket** that states what to build and how to tell it's done. When a Ticket has one, the newest is its contract and the body is background.
 _Avoid_: spec comment, triage notes
 
+**Claim**:
+The mark that a **Ticket** is being worked: a label plus a comment naming host, run id and image, written and re-read before any sandbox starts so no Ticket runs twice. An Escalation, an opened PR or a release (a Max limit hit, a broken image) ends it.
+_Avoid_: lock, lease
+
+**Limit wait**:
+The state of a host after a Claude Max limit hit: it claims nothing until the limit's reset, and the Ticket whose run hit it is released, never escalated. Kept on the host, so a restart remembers it.
+_Avoid_: pause (that is a repo's **Pause**), backoff
+
+**Wake**:
+What `depot watch` sleeps on between polls. A signed webhook only triggers it, so a poll runs now; polling stays the fallback and GitHub the only source of truth.
+_Avoid_: push notification, event source
+
+**Runner**:
+Depot's one door to waystation and to git on the host: it runs an agent in a sandbox and pushes the result.
+_Avoid_: executor, worker
+
 **Watch list**:
 The repos Depot takes **Tickets** from. A repo not on it is never touched.
 _Avoid_: tracked repos, targets
@@ -40,9 +56,17 @@ _Avoid_: reviewer (for this role), triage agent, router
 Jeff's rules the **Assessor** follows to decide T1 or T2.
 _Avoid_: prompt, policy
 
+**Decision record**:
+The machine-readable facts behind a **Tier**: the deciding rule, the **Assessor**'s verdict enums, **Playbook** hash, model, image and classified head. Kept as a trailing marker in the PR's why-comment so `depot export` can read it back from GitHub.
+_Avoid_: verdict log, audit trail
+
 **Merge lane**:
 The per-repo queue through which pull requests that will auto-merge are merged one at a time, with conflicts resolved on the way.
 _Avoid_: merge queue (GitHub's feature), merger
+
+**Resolver**:
+The agent run that replays a conflicting pull request's commits onto the current base, force-pushes the result to the same branch and sends it back through the **Bar**; at most twice per pull request.
+_Avoid_: merger, rebaser
 
 **Escalation**:
 Routing a **Ticket** or a pull request to Jeff: the `depot:needs-jeff` label plus a notification.
@@ -52,6 +76,10 @@ _Avoid_: handoff, flagging
 A later change that undoes a merged Depot pull request, whether Depot detects it or Jeff marks it.
 _Avoid_: rollback, backout
 
+**Strike**:
+A **Revert** or **Incident** on one merged Depot pull request. On an auto-merged one it triggers a **Pause**.
+_Avoid_: failure, escape
+
 **Incident**:
 A merged Depot pull request that Jeff marks as harmful but that was not reverted.
 _Avoid_: bug, regression (for this role)
@@ -59,3 +87,7 @@ _Avoid_: bug, regression (for this role)
 **Pause**:
 The state of a repo on the **Watch list** in which every pull request is T2 until Jeff clears it. A **Revert** or **Incident** on an auto-merged pull request triggers it.
 _Avoid_: freeze, kill switch
+
+**Sandbox image**:
+The one `depot-sandbox` Docker image every run on a host uses, whatever the repo or role. Each host builds its own, tagged by a hash of its recipe and build args; the last 3 are kept.
+_Avoid_: container image, per-repo image
