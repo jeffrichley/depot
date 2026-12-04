@@ -7,8 +7,9 @@ claim, guard, failure handling and the PR are never forked.
 
 Later work plugs into the loop without touching it:
 
-- a **step** is `Callable[[PollContext], None]`; the Merge lane, the Revert scan and the
-  daily image refresh each become one, added to `Daemon.steps`;
+- a **step** is `Callable[[PollContext], None]`; the Merge lane (`lane_step`, run before
+  `claim_step` so its head takes the next free slot ahead of new Tickets), the Revert
+  scan and the daily image refresh each become one, added to `Daemon.steps`;
 - a **wake** is what the daemon sleeps on between polls; a webhook receiver triggers it
   to poll at once, and the interval stays the fallback.
 """
@@ -30,10 +31,12 @@ from depot.dispatch import RunRefusedError, claiming_stopped, run_ticket
 from depot.forge.base import (
     Forge,
     ForgeError,
+    LanePR,
     RunningTicket,
     TicketState,
 )
 from depot.hoststate import HostState
+from depot.lane import ConflictHandler, MergeLane, escalate_conflict
 from depot.runner.base import Runner, RunnerError
 from depot.selector import build_plan
 
@@ -170,7 +173,12 @@ class Daemon:
         self._lock = threading.Lock()
         self._inflight: dict[tuple[str, int], Future[None]] = {}
         self._recovered = False
-        self.steps: list[PollStep] = [self.claim_step] if steps is None else list(steps)
+        # Merge lane (ticket #35): at most one advance per repo at a time.
+        self._lane_busy: dict[str, Future[None]] = {}
+        self.on_conflict: ConflictHandler = escalate_conflict  # ticket #36 swaps this
+        self.steps: list[PollStep] = (
+            [self.lane_step, self.claim_step] if steps is None else list(steps)
+        )
 
     # --- The loop ---
 
@@ -223,7 +231,7 @@ class Daemon:
     def wait_idle(self) -> None:
         """Block until every dispatched run has finished."""
         with self._lock:
-            pending = list(self._inflight.values())
+            pending = [*self._inflight.values(), *self._lane_busy.values()]
         for future in pending:
             future.exception()
 
@@ -339,8 +347,14 @@ class Daemon:
         return workable
 
     def _free_slots(self, ctx: PollContext) -> int:
-        """Slots left: GitHub's running count plus runs dispatched but not yet claimed."""
+        """Slots left: running Tickets, runs dispatched but not yet claimed, lane heads."""
         running = sum(ctx.forge.count_running(r) for r in ctx.host.repos)
+        heads = sum(
+            1
+            for repo in ctx.host.repos
+            for entry in ctx.forge.lane_queue(repo)
+            if entry.merging
+        )
         with self._lock:
             held = list(self._inflight)
         unclaimed = sum(
@@ -348,7 +362,7 @@ class Daemon:
             for repo, number in held
             if ctx.forge.get_ticket(repo, number).state is TicketState.UNCLAIMED
         )
-        return max(ctx.host.max_concurrency - running - unclaimed, 0)
+        return max(ctx.host.max_concurrency - running - unclaimed - heads, 0)
 
     def _dispatch(self, ctx: PollContext, repo: str, number: int) -> None:
         future = self._executor.submit(self._run, ctx, repo, number)
@@ -383,3 +397,52 @@ class Daemon:
             log.exception("run of %s#%s crashed", repo, number)
         else:
             log.info("%s#%s: %s: %s", repo, number, report.outcome.value, report.detail)
+
+    # --- The Merge lane step (ticket #35) ---
+
+    def lane_step(self, ctx: PollContext) -> None:
+        """Give each repo's lane a head and advance it, ahead of new Tickets.
+
+        A lane head holds a concurrency slot. A repo with a waiting PR and no head
+        promotes its oldest only when a slot is free; this step runs before
+        `claim_step`, so the slot goes to the lane first. Only repos with a sound Gate
+        are touched: arming on an unsound one would defeat it.
+        """
+        for repo in self._workable_repos(ctx):
+            try:
+                queue = ctx.forge.lane_queue(repo)
+                head = next((e for e in queue if e.merging), None)
+                if head is None and queue:
+                    if self._free_slots(ctx) < 1:
+                        continue
+                    head = queue[0]
+                    ctx.forge.mark_merging(head.ref)
+            except ForgeError as error:
+                log.error("cannot read the Merge lane of %s: %s", repo, error)
+                continue
+            if head is not None:
+                self._advance_lane(ctx, head)
+
+    def _advance_lane(self, ctx: PollContext, head: LanePR) -> None:
+        repo = head.ref.repo
+        with self._lock:
+            if repo in self._lane_busy:
+                return
+        future = self._executor.submit(self._lane_run, ctx, head)
+        with self._lock:
+            if not future.done():
+                self._lane_busy[repo] = future
+        future.add_done_callback(lambda _f: self._lane_done(repo))
+
+    def _lane_done(self, repo: str) -> None:
+        with self._lock:
+            self._lane_busy.pop(repo, None)
+
+    def _lane_run(self, ctx: PollContext, head: LanePR) -> None:
+        lane = MergeLane(ctx.forge, ctx.runner, ctx.host, self.on_conflict)
+        try:
+            lane.advance(head)
+        except Exception:
+            log.exception(
+                "Merge lane step on %s#%s failed", head.ref.repo, head.ref.number
+            )
