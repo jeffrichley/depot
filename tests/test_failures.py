@@ -11,8 +11,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import FakeDocker
+from depot.check import Services
+from depot.cli import app
 from depot.forge.base import TicketState
-from depot.hoststate import FileHostState, LimitWait
+from depot.hoststate import FileHostState, ImageBroken, LimitWait
 from dispatch_world import REPO, World, make_world
 
 NOON = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)  # a Thursday
@@ -22,6 +25,22 @@ SESSION_HIT = "You've hit your session limit · resets 3:45pm"
 @pytest.fixture
 def world(cli: CliRunner, clock: Callable[[], datetime], tmp_path: Path) -> World:
     return make_world(cli, clock, tmp_path)
+
+
+def build_image(world: World):
+    services = Services(forge=world.forge, host_state=world.host_state)
+    return world.cli.invoke(
+        app,
+        [
+            "image",
+            "build",
+            "--claude-code-version",
+            "2.1.0",
+            "--plugin-version",
+            "1.0.0",
+        ],
+        obj=services,
+    )
 
 
 def at(world: World, moment: datetime) -> None:
@@ -173,22 +192,26 @@ def test_a_broken_image_releases_the_claim_without_escalating_the_ticket(
     assert world.forge.pull_requests() == []
 
 
-def test_a_broken_image_opens_one_issue_naming_the_host(world: World) -> None:
-    """One "image broken on <host>" issue, however many runs hit it."""
+def test_a_broken_image_latches_and_tells_jeff_on_the_ticket(world: World) -> None:
+    """The latch holds the reason and time; one comment on the Ticket mentions the host."""
     world.runner.script_image_broken()
 
     world.run()
 
-    issue = world.forge.image_broken_issue("test-host")
-    assert issue is not None
-    assert world.forge.image_broken_issues("test-host") == 1
-    assert issue in (world.forge.release_reason(REPO, 5) or "")
+    broken = world.host_state.image_broken()
+    assert broken is not None
+    assert "mattpocock-skills" in broken.reason
+    assert broken.at == NOON
+    [note] = world.forge.owner_notes(REPO, 5)
+    assert "test-host" in note
+    assert "depot image build" in note
+    assert "mattpocock-skills" in note
 
 
-def test_a_broken_image_stops_claiming_on_that_host_until_the_issue_closes(
-    world: World,
+def test_a_broken_image_stops_claiming_until_a_build_passes(
+    world: World, fake_docker: FakeDocker
 ) -> None:
-    """While the issue is open nothing runs; closing it resumes claiming."""
+    """A failed build leaves the latch; a passing one clears it and claiming resumes."""
     world.runner.script_image_broken()
     world.run()
     runs_before = len(world.runner.requests)
@@ -199,9 +222,13 @@ def test_a_broken_image_stops_claiming_on_that_host_until_the_issue_closes(
     assert "image broken" in output
     assert len(world.runner.requests) == runs_before
 
-    issue = world.forge.image_broken_issue("test-host")
-    assert issue is not None
-    world.forge.close_issue(issue)
+    fake_docker.script_init_line(plugins=[])
+    assert build_image(world).exit_code == 1
+    assert world.host_state.image_broken() is not None
+
+    fake_docker.script_init_line(plugins=["mattpocock-skills"])
+    assert build_image(world).exit_code == 0
+    assert world.host_state.image_broken() is None
     world.runner.script_success()
     code, _ = world.run()
 
@@ -209,15 +236,26 @@ def test_a_broken_image_stops_claiming_on_that_host_until_the_issue_closes(
     assert world.state() is TicketState.IN_REVIEW
 
 
-def test_many_failing_runs_still_make_one_issue_per_host(world: World) -> None:
-    """The Forge verb is idempotent: a repeat report returns the open issue."""
-    first = world.forge.report_image_broken("test-host", "no plugin")
-    again = world.forge.report_image_broken("test-host", "no plugin")
-    other = world.forge.report_image_broken("other-host", "no plugin")
+def test_the_latch_survives_a_restart(world: World, tmp_path: Path) -> None:
+    """A FileHostState reads the latch back from its file; clearing it removes it."""
+    path = tmp_path / "host.json"
+    FileHostState(path).set_image_broken(ImageBroken("no plugin", NOON))
 
-    assert first == again
-    assert other != first
-    assert world.forge.image_broken_issues("test-host") == 1
+    assert FileHostState(path).image_broken() == ImageBroken("no plugin", NOON)
+    FileHostState(path).clear_image_broken()
+    assert FileHostState(path).image_broken() is None
+
+
+def test_a_build_elsewhere_clears_the_latch_a_daemon_holds(tmp_path: Path) -> None:
+    """The daemon's FileHostState sees a clear made by another process, and a write keeps it."""
+    path = tmp_path / "host.json"
+    daemon = FileHostState(path)
+    daemon.set_image_broken(ImageBroken("no plugin", NOON))
+    FileHostState(path).clear_image_broken()
+
+    daemon.record_poll(NOON)
+
+    assert daemon.image_broken() is None
 
 
 # --- Back in line, timeouts ------------------------------------------------------------

@@ -312,9 +312,7 @@ class Daemon:
 
     def claim_step(self, ctx: PollContext) -> None:
         """Select Tickets and dispatch up to the free slots, never one already in flight."""
-        stopped = claiming_stopped(
-            ctx.forge, ctx.host_state, ctx.host_name, ctx.clock()
-        )
+        stopped = claiming_stopped(ctx.host_state, ctx.host_name, ctx.clock())
         if stopped is not None:
             log.warning("claiming nothing: %s", stopped)
             return

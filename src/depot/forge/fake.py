@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from depot.forge.base import (
-    DEPOT_REPO,
     AlreadyClaimedError,
     AppNotInstalledError,
     BranchConflictError,
@@ -110,10 +109,7 @@ class FakeForge:
         self.minted_tokens: list[Token] = []
         # Run failure handling (ticket #28)
         self._released: dict[tuple[str, int], str] = {}
-        self._image_broken: dict[
-            str, tuple[int, str, bool]
-        ] = {}  # host: n, detail, open
-        self._image_broken_opened: dict[str, int] = {}
+        self._owner_notes: list[tuple[str, int, str]] = []
         self._issue_count = 0
         # Bar (ticket #29)
         self._next_diff: tuple[FileChange, ...] = ()
@@ -704,23 +700,13 @@ class FakeForge:
         self._set_state(repo, number, TicketState.UNCLAIMED)
         self._released[(repo, number)] = reason
 
-    def report_image_broken(self, host: str, detail: str) -> str:
-        """Open the host's issue unless one is open already."""
-        known = self._image_broken.get(host)
-        if known is None or not known[2]:
-            self._issue_count += 1
-            self._image_broken_opened[host] = self._image_broken_opened.get(host, 0) + 1
-            self._image_broken[host] = (self._issue_count, detail, True)
-        return self._issue_url(self._image_broken[host][0])
-
-    def image_broken_issue(self, host: str) -> str | None:
-        """The host's open issue, if any."""
-        known = self._image_broken.get(host)
-        return self._issue_url(known[0]) if known and known[2] else None
+    def notify_owner(self, repo: str, number: int, message: str) -> None:
+        """Record the owner-mentioning comment."""
+        self._owner_notes.append((repo, number, message))
 
     @staticmethod
     def _issue_url(number: int) -> str:
-        return f"https://fake.example/{DEPOT_REPO}/issues/{number}"
+        return f"https://fake.example/jeffrichley/depot/issues/{number}"
 
     # What a test reads back or does as Jeff
 
@@ -728,18 +714,15 @@ class FakeForge:
         """Why the Ticket was released, if it was."""
         return self._released.get((repo, number))
 
-    def image_broken_issues(self, host: str) -> int:
-        """How many "image broken" issues were ever opened for `host`."""
-        return self._image_broken_opened.get(host, 0)
+    def owner_notes(self, repo: str, number: int) -> list[str]:
+        """The owner-mentioning comments Depot wrote on the Ticket, in order."""
+        return [m for r, n, m in self._owner_notes if (r, n) == (repo, number)]
 
     def close_issue(self, url: str) -> None:
         """Jeff closes an issue Depot opened."""
         for pause in self._pauses:
             if self._issue_url(pause.number) == url:
                 pause.is_open = False
-        for host, (number, detail, _) in self._image_broken.items():
-            if self._issue_url(number) == url:
-                self._image_broken[host] = (number, detail, False)
 
     def remove_needs_jeff(self, repo: str, number: int) -> None:
         """Jeff removes `depot:needs-jeff` from a Ticket: it is back in line."""

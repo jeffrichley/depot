@@ -270,10 +270,10 @@ def test_a_running_ticket_is_stamped_with_when_its_claim_was_made(
     assert running.since == datetime.fromisoformat("2026-12-03T11:00:00+00:00")
 
 
-def test_escalations_list_tickets_and_prs_but_not_image_broken_issues(
+def test_escalations_list_tickets_and_prs(
     forge: GitHubForge, issues: FakeIssues
 ) -> None:
-    """Needs-jeff issues and PRs are Escalations; the image-broken issue has its own line."""
+    """Needs-jeff issues and PRs are both Escalations."""
     issues.escalated = [
         {"number": 1, "title": "t", "html_url": "u1", "labels": [{"name": "x"}]},
         {
@@ -282,12 +282,6 @@ def test_escalations_list_tickets_and_prs_but_not_image_broken_issues(
             "html_url": "u2",
             "pull_request": {},
             "labels": [],
-        },
-        {
-            "number": 3,
-            "title": "img",
-            "html_url": "u3",
-            "labels": [{"name": "depot:image-broken"}],
         },
     ]
 

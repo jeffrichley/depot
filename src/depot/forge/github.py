@@ -20,7 +20,6 @@ import jwt
 
 from depot.config import Credentials
 from depot.forge.base import (
-    DEPOT_REPO,
     TOKEN_MIN_REMAINING_SECONDS,
     AlreadyClaimedError,
     AppNotInstalledError,
@@ -186,7 +185,6 @@ END_MARK = "<!-- depot:end -->"
 LABEL_IN_REVIEW = "depot:in-review"
 LABEL_NEEDS_JEFF = "depot:needs-jeff"
 LABEL_T2 = "depot:t2"
-LABEL_IMAGE_BROKEN = "depot:image-broken"
 # Bar encoding (ticket #29): one Tier label per PR, and one why-comment found by its mark.
 LABEL_MERGING = "depot:merging"
 WHY_MARK = "<!-- depot:why -->"
@@ -701,47 +699,20 @@ class GitHubForge:
         """Drop the running label and say why; no needs-jeff, so it is back in line."""
         self._end_attempt(repo, number, None, reason)
 
-    @staticmethod
-    def _image_broken_title(host: str) -> str:
-        return f"image broken on {host}"
-
-    def image_broken_issue(self, host: str) -> str | None:
-        """The open issue titled for `host` among those labelled image-broken."""
-        title = self._image_broken_title(host)
-        for issue in paged(
-            self._call,
-            DEPOT_REPO,
-            f"/issues?state=open&labels={LABEL_IMAGE_BROKEN}",
-            f"list image-broken issues on {DEPOT_REPO}",
-        ):
-            if issue["title"] == title and "pull_request" not in issue:
-                return str(issue["html_url"])
-        return None
-
-    def report_image_broken(self, host: str, detail: str) -> str:
-        """Open the host's issue, labelled needs-jeff, unless one is open already."""
-        if (open_issue := self.image_broken_issue(host)) is not None:
-            return open_issue
-        created = self._call(
+    def notify_owner(self, repo: str, number: int, message: str) -> None:
+        """Comment on the Ticket, mentioning the repo's owner."""
+        self._call(
             "POST",
-            DEPOT_REPO,
-            "/issues",
-            f"open an issue on {DEPOT_REPO}",
-            json={
-                "title": self._image_broken_title(host),
-                "body": f"{COMMENT_MARK}\n@{DEPOT_REPO.partition('/')[0]} Depot has "
-                f"stopped claiming Tickets on `{host}` because its sandbox image is "
-                f"broken:\n\n{detail}\n\nRebuild the image, then close this issue "
-                "to resume claiming.",
-                "labels": [LABEL_IMAGE_BROKEN, LABEL_NEEDS_JEFF],
-            },
-        ).json()
-        return str(created["html_url"])
+            repo,
+            f"/issues/{number}/comments",
+            f"comment on {repo}#{number}",
+            json={"body": f"{COMMENT_MARK}\n@{repo.partition('/')[0]} {message}"},
+        )
 
     # --- depot status (ticket #39) --------------------------------------------------
 
     def escalations(self, repo: str) -> list[Escalation]:
-        """Open issues and PRs labelled needs-jeff, except the image-broken issues."""
+        """Open issues and PRs labelled needs-jeff."""
         found: list[Escalation] = []
         for issue in paged(
             self._call,
@@ -749,8 +720,6 @@ class GitHubForge:
             f"/issues?state=open&labels={quote(LABEL_NEEDS_JEFF, safe='')}",
             f"list the Escalations on {repo}",
         ):
-            if LABEL_IMAGE_BROKEN in _label_names_rest(issue):
-                continue
             is_pr = "pull_request" in issue
             found.append(
                 Escalation(

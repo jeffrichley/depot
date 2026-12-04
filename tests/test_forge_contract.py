@@ -592,20 +592,15 @@ def test_releasing_a_ticket_unclaims_it_without_escalating(world: World) -> None
     world.forge.claim_ticket(world.repo, number, sample_claim(run_id="ffff6666"))
 
 
-def test_one_image_broken_issue_per_host_until_it_is_closed(world: World) -> None:
-    """A repeat report returns the open issue; closing it ends the stop."""
-    if world.close_issue is None:
-        pytest.skip("this world cannot close issues")
-    host = f"contract-{os.urandom(3).hex()}"
-    assert world.forge.image_broken_issue(host) is None
+def test_notify_owner_comments_on_the_ticket_and_leaves_its_state(
+    world: World,
+) -> None:
+    """The owner note is a comment: the Ticket stays where it was."""
+    number = ticket_of(world)
 
-    first = world.forge.report_image_broken(host, "init line lacks the plugin")
-    again = world.forge.report_image_broken(host, "init line lacks the plugin")
+    world.forge.notify_owner(world.repo, number, "claiming stopped on a host")
 
-    assert first == again
-    assert world.forge.image_broken_issue(host) == first
-    world.close_issue(first)
-    assert world.forge.image_broken_issue(host) is None
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.UNCLAIMED
 
 
 def test_clearing_needs_jeff_puts_an_escalated_ticket_back_in_line(

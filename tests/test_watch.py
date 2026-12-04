@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from depot.config import HostConfig, load_host_config
 from depot.forge.base import TicketState
-from depot.hoststate import LimitWait
+from depot.hoststate import ImageBroken, LimitWait
 from depot.runner.base import ImplementReport, ImplementRequest
 from depot.runner.fake import FakeRunner
 from depot.watch import (
@@ -265,13 +265,13 @@ def test_a_limit_wait_stops_claiming(world: WatchWorld) -> None:
     assert world.runner.requests == []
 
 
-def test_an_open_image_broken_issue_stops_claiming_until_it_is_closed(
+def test_the_image_broken_latch_stops_claiming_until_it_is_cleared(
     world: WatchWorld,
 ) -> None:
-    """While this host's image-broken issue is open nothing is claimed; closing it resumes."""
+    """While the latch is set nothing is claimed, and no Forge read is needed; clearing resumes."""
     world.add_ticket(1)
-    url = world.forge.report_image_broken("test-host", "no plugin")
-    world.wake.actions.append(lambda: world.forge.close_issue(url))
+    world.host_state.set_image_broken(ImageBroken("no plugin", world.clock()))
+    world.wake.actions.append(world.host_state.clear_image_broken)
 
     world.watch(polls=2)
 

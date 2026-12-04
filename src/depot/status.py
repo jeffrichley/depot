@@ -282,20 +282,15 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
         waiting += w
         lanes += ln
         counts.append(c)
-    try:
-        broken = forge.image_broken_issue(host_name)
-    except ForgeError as error:
-        broken = None
-        errors.append(f"image-broken issue: {error}")
-    if broken is not None:
+    if (broken := host_state.image_broken()) is not None:
         waiting.append(
             WaitingRow(
                 kind=WaitKind.IMAGE_BROKEN,
                 repo="",
                 ref=host_name,
-                title=f"image broken on {host_name}",
-                url=broken,
-                action="rebuild the image (`depot image build`), then close the issue",
+                title=f"claiming stopped: image broken ({broken.reason})",
+                url="",
+                action="rebuild the image with `depot image build`; a passing build resumes claiming",
             )
         )
     return Status(

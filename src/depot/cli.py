@@ -190,6 +190,7 @@ def plan(
 
 @image_app.command("build")
 def image_build(
+    ctx: typer.Context,
     claude_code_version: str | None = typer.Option(
         None, help="Claude Code version to install. Default: the newest."
     ),
@@ -201,12 +202,20 @@ def image_build(
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
-    """Build the sandbox image, smoke check it and keep the last 3."""
+    """Build the sandbox image, smoke check it and keep the last 3.
+
+    A build that passes its smoke check also clears the image-broken latch, so claiming
+    resumes; a failed build leaves the latch set.
+    """
     try:
         result = sandbox_image.build_image(claude_code_version, plugin_version, pin)
     except sandbox_image.ImageError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
+    services = ctx.obj if isinstance(ctx.obj, Services) else None
+    (
+        services.host_state if services and services.host_state else FileHostState()
+    ).clear_image_broken()
     if as_json:
         typer.echo(
             json.dumps(

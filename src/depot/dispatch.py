@@ -44,7 +44,7 @@ from depot.forge.base import (
     TicketState,
     Tier,
 )
-from depot.hoststate import HostState, LimitWait
+from depot.hoststate import HostState, ImageBroken, LimitWait
 from depot.limits import LimitHit, find_limit_hit
 from depot.runner.base import (
     ImageBrokenError,
@@ -173,17 +173,20 @@ def _repo_config(forge: Forge, repo: str) -> RepoConfig:
 
 
 def claiming_stopped(
-    forge: Forge, host_state: HostState, host_name: str, now: datetime
+    host_state: HostState, host_name: str, now: datetime
 ) -> str | None:
     """Why this host claims nothing right now, or None when it may.
 
-    Two reasons: a Limit wait after a Max limit hit (until its reset), and an open
-    "image broken on <host>" issue (until Jeff closes it).
+    Two reasons: a Limit wait after a Max limit hit (until its reset), and the
+    image-broken latch (until a `depot image build` passes its smoke check).
     """
     if (wait := host_state.limit_wait(now)) is not None:
         return f"claiming is on a Limit wait until {wait.until:%Y-%m-%d %H:%M} UTC: {wait.message}"
-    if (issue := forge.image_broken_issue(host_name)) is not None:
-        return f"claiming is stopped on {host_name}: image broken, see {issue}"
+    if (broken := host_state.image_broken()) is not None:
+        return (
+            f"claiming is stopped on {host_name}: image broken ({broken.reason}); "
+            "`depot image build` resumes it"
+        )
     return None
 
 
@@ -236,7 +239,7 @@ def run_ticket(  # noqa: PLR0913 - the injected pieces of one run
             claim.
         ConfigError: The repo's `depot.toml` is invalid.
     """
-    stopped = claiming_stopped(forge, host_state, host_name, clock())
+    stopped = claiming_stopped(host_state, host_name, clock())
     _guard(host, forge, repo, number, force=force, stopped=stopped)
     config = _repo_config(forge, repo)
     gate = forge.verify_gate_config(repo)  # before any claim, as the daemon does
@@ -366,12 +369,22 @@ class _Attempt:
                 case AlreadyClaimedError() as lost:
                     raise RunRefusedError(str(lost)) from lost
                 case ImageBrokenError() as broken:
-                    issue = self.forge.report_image_broken(self.host_name, str(broken))
-                    return self.release(
+                    self.host_state.set_image_broken(
+                        ImageBroken(str(broken), self.clock())
+                    )
+                    report = self.release(
                         f"the sandbox image is broken on {self.host_name} ({broken}); "
-                        f"Depot stopped claiming there: {issue}",
+                        "Depot stopped claiming there until it is rebuilt",
                         run_id,
                     )
+                    self.forge.notify_owner(
+                        self.repo,
+                        self.number,
+                        f"Depot stopped claiming on `{self.host_name}` because the "
+                        f"sandbox image is broken:\n\n{broken}\n\n"
+                        "`depot image build` resumes claiming.",
+                    )
+                    return report
                 case SetupFailedError() as failed:
                     return self.escalate(f"setup failed: {failed}", run_id)
         reason = f"the run failed at stage {result.stage}: {describe_failure(failure)}"

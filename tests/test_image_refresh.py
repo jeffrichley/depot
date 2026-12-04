@@ -134,7 +134,7 @@ def test_the_new_image_is_not_chosen_until_its_smoke_check_passes(
 def test_a_failed_smoke_check_leaves_the_old_image_in_use(
     world: WatchWorld, releases: Releases, cli: CliRunner, fake_docker: FakeDocker
 ) -> None:
-    """A candidate that fails its check is dropped; no Escalation, no broken-image issue."""
+    """A candidate that fails its check is dropped; no Escalation, no image-broken latch."""
     old = build(cli, "2.1.0")
     releases.claude = "2.2.0"
     fake_docker.script_init_line(plugins=[])
@@ -143,7 +143,7 @@ def test_a_failed_smoke_check_leaves_the_old_image_in_use(
 
     assert chosen().tag == old
     assert fake_docker.tags() == [old]
-    assert world.forge.image_broken_issues(world.host_name) == 0
+    assert world.host_state.image_broken() is None
 
 
 def test_tickets_still_run_when_the_refresh_fails(

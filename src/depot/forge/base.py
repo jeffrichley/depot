@@ -17,9 +17,6 @@ from pydantic import BaseModel, ConfigDict, Field
 # Installation tokens are cached only while this many seconds remain on them.
 TOKEN_MIN_REMAINING_SECONDS = 600
 
-# Depot's own repo: where run-failure issues such as "image broken on <host>" go.
-DEPOT_REPO = "jeffrichley/depot"
-
 
 class ForgeError(Exception):
     """A Forge verb could not do what it was asked."""
@@ -557,16 +554,11 @@ class Forge(Protocol):
         """
         ...
 
-    def report_image_broken(self, host: str, detail: str) -> str:
-        """Open the one "image broken on `host`" issue in Depot's own repo; return its URL.
+    def notify_owner(self, repo: str, number: int, message: str) -> None:
+        """Comment on a Ticket, mentioning the repo's owner: how Depot gets Jeff's eye.
 
-        Postcondition: a host has at most one open such issue, however often this is
-        called; a repeat call returns the open one. The issue is an Escalation.
+        For news that is not an Escalation, such as a host that stopped claiming.
         """
-        ...
-
-    def image_broken_issue(self, host: str) -> str | None:
-        """The URL of `host`'s open "image broken" issue, or None once it is closed."""
         ...
 
     # --- The watch daemon (ticket #34) ---
@@ -636,8 +628,7 @@ class Forge(Protocol):
     def escalations(self, repo: str) -> list[Escalation]:
         """Every open Escalation in `repo`: Tickets and pull requests routed to Jeff.
 
-        Each carries the GitHub action that clears it. Depot's own "image broken"
-        issues are not here: `image_broken_issue` reports those.
+        Each carries the GitHub action that clears it.
         """
         ...
 

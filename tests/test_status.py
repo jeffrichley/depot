@@ -18,7 +18,7 @@ from conftest import FakeDocker
 from depot.check import Services
 from depot.cli import app
 from depot.forge.base import PullRequestRef, Tier
-from depot.hoststate import LimitWait
+from depot.hoststate import ImageBroken, LimitWait
 from depot.watch import HostLock
 from watch_world import REPO, WatchWorld, make_watch_world
 
@@ -192,12 +192,14 @@ def test_an_escalated_ticket_waits_on_jeff_with_a_link_and_an_action(
 
 
 def test_a_broken_image_waits_on_jeff(world: WatchWorld) -> None:
-    """This host's open image-broken issue is something waiting on Jeff."""
-    url = world.forge.report_image_broken(world.host_name, "smoke check failed")
+    """The image-broken latch is something waiting on Jeff, with its reason and the fix."""
+    world.host_state.set_image_broken(ImageBroken("smoke check failed", world.clock()))
 
     [row] = facts(world)["waiting"]
 
-    assert (row["kind"], row["url"]) == ("image_broken", url)
+    assert row["kind"] == "image_broken"
+    assert "smoke check failed" in row["title"]
+    assert "depot image build" in row["action"]
 
 
 def test_a_paused_repo_waits_on_jeff_until_the_pause_issue_closes(
@@ -219,7 +221,7 @@ def test_exit_code_is_1_only_when_something_waits_and_asked_for(
 ) -> None:
     """`--exit-code` turns a waiting item into exit 1; otherwise status exits 0."""
     assert status(world, "--exit-code")[0] == 0
-    world.forge.report_image_broken(world.host_name, "broken")
+    world.host_state.set_image_broken(ImageBroken("broken", world.clock()))
 
     assert status(world, "--exit-code")[0] == 1
     assert status(world)[0] == 0
