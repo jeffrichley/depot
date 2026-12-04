@@ -9,3 +9,5 @@ just check   # the gate
 ```
 
 `depot check [--config FILE] [--json]` validates the host config (`--config`, `DEPOT_CONFIG`, else `~/.config/depot/config.toml`), each repo's `depot.toml`, App tokens and Gate config; exit 0/1/2. Credentials are env-only: `DEPOT_APP_ID` and `DEPOT_APP_PRIVATE_KEY` (PEM or base64) or `DEPOT_APP_PRIVATE_KEY_FILE`. `just contract` runs the Forge contract suite live against the proving-ground repo (outside the gate).
+
+`depot watch` runs the daemon; `depot upgrade` upgrades the package, rebuilds the sandbox image and restarts the daemon. Service definitions for systemd (WSL) and launchd (Mac), and the daily image refresh: `docs/running-as-a-service.md`.
