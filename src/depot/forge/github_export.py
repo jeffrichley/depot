@@ -12,6 +12,7 @@ delegates. The encoding is here:
 import re
 from collections.abc import Iterator
 from datetime import datetime
+from itertools import islice
 from typing import Any
 
 from pydantic import ValidationError
@@ -35,12 +36,14 @@ from depot.forge.github_reverts import (
     labels_of,
     marked_tier,
 )
+from depot.runner.hostgit import IDENTITY
 
 WHY_MARK = "<!-- depot:why -->"
 # The head and diff hash a Tier holds for (Merge lane); older than the decision marker.
 CLASSIFIED = re.compile(r"<!-- depot:classified sha=(\S+) diff=(\S+) -->")
 DECISION = re.compile(r"<!-- depot:decision (\{[^\n]*\}) -->")
 _BRANCH = re.compile(rf"{DEPOT_BRANCH_PREFIX}(\d+)-(.+)")
+DEPOT_EMAIL = IDENTITY["user.email"]
 _REVERT_URL = re.compile(r"was reverted: (\S+)")
 
 
@@ -83,13 +86,19 @@ class GitHubExport:
         self._call = call
         self._reverts = reverts
 
-    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
-        """Depot PRs updated since `since`, by number."""
+    def pull_history(
+        self, repo: str, since: datetime, limit: int | None = None
+    ) -> list[PullHistory]:
+        """Depot PRs updated since `since` (the newest `limit` of them), by number."""
         issues = self._reverts.incident_issues(repo)
-        found = [
-            self._history(repo, pull, issues.get(pull["number"]))
+        depot = (
+            pull
             for pull in self._pulls(repo, since)
             if pull["head"]["ref"].startswith(DEPOT_BRANCH_PREFIX)
+        )
+        found = [
+            self._history(repo, pull, issues.get(pull["number"]))
+            for pull in islice(depot, limit)
         ]
         return sorted(found, key=lambda h: h.number)
 
@@ -138,6 +147,13 @@ class GitHubExport:
             if tier is Tier.T2 or escalated_at is not None
             else None
         )
+        stamped = next((c for c in comments if WHY_MARK in c["body"]), None)
+        verdict_at = _when(stamped["created_at"]) if stamped else None
+        human_commits = (
+            self._human_commits_after(repo, pull, verdict_at)
+            if merged_at and verdict_at and decision and decision.verdict_tier
+            else None
+        )
         branch = pull["head"]["ref"]
         named = _BRANCH.fullmatch(branch)
         return PullHistory(
@@ -165,6 +181,29 @@ class GitHubExport:
             over_escalation=bool(merged_at and tier is Tier.T2 and commits_after == 0),
             resolver_runs=sum(1 for c in comments if RESOLVE_MARK in c["body"]),
             resolved=LABEL_RESOLVED in labels,
+            human_commits_after_verdict=human_commits,
+        )
+
+    def _human_commits_after(
+        self, repo: str, pull: dict[str, Any], after: datetime
+    ) -> int:
+        """Commits on the PR after `after` that Depot did not make.
+
+        Depot's are the Resolver's (the host clone's identity) and any bot's.
+        """
+        number = pull["number"]
+        commits = paged(
+            self._call,
+            repo,
+            f"/pulls/{number}/commits",
+            f"read the commits of {repo}#{number}",
+        )
+        return sum(
+            1
+            for c in commits
+            if _when(c["commit"]["committer"]["date"]) > after
+            and c["commit"].get("author", {}).get("email") != DEPOT_EMAIL
+            and not str((c.get("author") or {}).get("login", "")).endswith("[bot]")
         )
 
     def _merged_by(self, repo: str, number: int) -> str | None:

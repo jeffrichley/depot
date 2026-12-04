@@ -415,6 +415,18 @@ class DecisionRecord(BaseModel):
     # The Tier the Assessor's own verdict gave, kept apart from `tier` because a rule
     # (`auto_merge = false`) can still make the PR T2. None: it gave no verdict.
     assessed_tier: Tier | None = None
+
+    @property
+    def verdict_tier(self) -> Tier | None:
+        """The Tier the Assessor's verdict gave; None when it gave none.
+
+        A record from before `assessed_tier` existed has it only where the Assessor
+        decided the Tier outright.
+        """
+        if self.assessed_tier is not None:
+            return self.assessed_tier
+        return self.tier if self.path is DecidingPath.ASSESSOR else None
+
     attempts: int | None = None  # Assessor tries used: 2 means the retry ran
     timed_out: bool = False
 
@@ -455,6 +467,9 @@ class PullHistory(BaseModel):
     over_escalation: bool = False
     resolver_runs: int = 0
     resolved: bool = False
+    # Commits on the PR after the Bar's verdict by anyone but Depot: Jeff changed it.
+    # None: not read (no verdict, or the PR was not merged).
+    human_commits_after_verdict: int | None = None
 
 
 class PauseEvent(BaseModel):
@@ -803,10 +818,13 @@ class Forge(Protocol):
         """The decision last recorded on `pr`, or None if it has none."""
         ...
 
-    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
+    def pull_history(
+        self, repo: str, since: datetime, limit: int | None = None
+    ) -> list[PullHistory]:
         """Every Depot PR of `repo` created, merged, closed or changed since `since`.
 
-        Ordered by PR number. Facts GitHub cannot give are None, never guessed.
+        Ordered by PR number. Facts GitHub cannot give are None, never guessed. With
+        `limit`, only the most recently changed that many.
         """
         ...
 

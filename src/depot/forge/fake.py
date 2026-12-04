@@ -86,6 +86,7 @@ class _Merged:
     marked_at: datetime | None = None  # when the Revert mark went on
     detected: bool = False  # Depot found the revert and marked it itself
     incident_at: datetime | None = None
+    human_commits: int = 0  # commits by anyone but Depot after the Bar's verdict
 
 
 @dataclass
@@ -798,6 +799,7 @@ class FakeForge:
         ticket: int | None = None,
         merged_by: str = "jeffrichley",
         created_at: datetime | None = None,
+        human_commits: int = 0,
     ) -> PullRequestRef:
         """Put a merged PR on `repo`; `depot=False` is one Depot did not open.
 
@@ -816,6 +818,7 @@ class FakeForge:
             ticket=number if ticket is None else ticket,
             created_at=created_at,
             merged_by=merged_by,
+            human_commits=human_commits,
         )
         return ref
 
@@ -1038,15 +1041,18 @@ class FakeForge:
         """The decision last recorded on `pr`."""
         return self._decisions.get(pr)
 
-    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
-        """Depot PRs of `repo` touched since `since`, by number."""
+    def pull_history(
+        self, repo: str, since: datetime, limit: int | None = None
+    ) -> list[PullHistory]:
+        """Depot PRs of `repo` touched since `since` (the newest `limit`), by number."""
         self._require_installed(repo)
         found = [
             h
             for h in (*self._merged_history(repo), *self._opened_history(repo))
             if h.updated_at >= since
         ]
-        return sorted(found, key=lambda h: h.number)
+        newest = sorted(found, key=lambda h: (h.updated_at, h.number), reverse=True)
+        return sorted(newest[:limit], key=lambda h: h.number)
 
     def _merged_history(self, repo: str) -> list[PullHistory]:
         found: list[PullHistory] = []
@@ -1100,6 +1106,9 @@ class FakeForge:
                     over_escalation=is_t2 and not m.commits_after_escalation,
                     resolver_runs=m.conflicts,
                     resolved=m.resolved,
+                    human_commits_after_verdict=(
+                        m.human_commits if decision and decision.verdict_tier else None
+                    ),
                 )
             )
         return found

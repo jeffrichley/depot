@@ -59,7 +59,11 @@ RECORD = DecisionRecord(
 
 
 def why(body: str, comment_id: int = 1) -> dict[str, Any]:
-    return {"id": comment_id, "body": f"<!-- depot -->\n<!-- depot:why -->\n{body}"}
+    return {
+        "id": comment_id,
+        "body": f"<!-- depot -->\n<!-- depot:why -->\n{body}",
+        "created_at": RECENT,
+    }
 
 
 class ExportGitHub(PauseGitHub):
@@ -289,3 +293,62 @@ def test_pause_events_carry_open_close_and_strikes(
     assert event.strike_prs == (5,)
     assert event.closed_at is not None
     assert event.url == "https://x/issues/30"
+
+
+def commit_by(email: str, when: str, login: str | None = None) -> dict[str, Any]:
+    return {
+        "commit": {"author": {"email": email}, "committer": {"date": when}},
+        "author": {"login": login} if login else None,
+    }
+
+
+def test_history_counts_commits_after_the_verdict_by_anyone_but_depot(
+    forge: GitHubForge, github: ExportGitHub
+) -> None:
+    """Jeff's push after the verdict counts; Depot's own and earlier ones do not."""
+    github.pulls[5] = {
+        **pull(5, labels=("depot:t2",)),
+        "state": "closed",
+        "merged_by": {"login": "jeffrichley"},
+    }
+    github.comments[5] = [why("x")]
+    forge.record_decision(PR, RECORD)
+    later = "2099-01-01T00:00:00+00:00"
+    github.pr_commits[5] = [
+        commit_by("jeff@example.com", SINCE.isoformat()),  # before the verdict
+        commit_by("depot@users.noreply.github.com", later),  # the Resolver
+        commit_by("x@example.com", later, login="depot-app[bot]"),
+        commit_by("jeff@example.com", later, login="jeffrichley"),
+    ]
+
+    [found] = forge.pull_history(REPO, SINCE)
+
+    assert found.human_commits_after_verdict == 1
+
+
+def test_history_leaves_human_commits_unknown_with_no_verdict_or_no_merge(
+    forge: GitHubForge, github: ExportGitHub
+) -> None:
+    """An open PR, or one with no decision marker, costs no commit read."""
+    github.pulls[5] = {**pull(5, merged_at=None), "state": "open"}
+    github.comments[5] = [why("x")]
+    forge.record_decision(PR, RECORD)
+    github.pulls[6] = {**pull(6), "state": "closed", "merged_by": {"login": "j"}}
+    github.comments[6] = [why("x")]
+
+    found = forge.pull_history(REPO, SINCE)
+
+    assert [h.human_commits_after_verdict for h in found] == [None, None]
+
+
+def test_history_limit_keeps_only_the_newest_depot_prs(
+    forge: GitHubForge, github: ExportGitHub
+) -> None:
+    """`limit` stops after that many Depot PRs, newest first by update."""
+    for number in (1, 2, 3):
+        github.pulls[number] = {**pull(number), "state": "closed"}
+        github.pulls[number]["merged_by"] = None
+
+    found = forge.pull_history(REPO, SINCE, limit=2)
+
+    assert len(found) == 2
