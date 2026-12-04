@@ -1,9 +1,10 @@
-"""What this host remembers between runs: a Max limit wait.
+"""What this host remembers between runs: a Max limit wait and a broken image.
 
 A **Limit wait** is host-local, because the limit belongs to this host's Claude account;
-it is kept in a small JSON file so a restart does not forget it. `depot status` reads
-the same value, the webhook's on/off and last verified delivery, and the last poll. The other reason this host stops claiming, a broken image, lives on
-GitHub as an issue and is read through the Forge.
+it is kept in a small JSON file so a restart does not forget it. The other reason this
+host stops claiming, a broken sandbox image, is a host-local latch in the same file: a
+run sets it, a successful `depot image build` clears it. `depot status` reads both, the
+webhook's on/off and last verified delivery, and the last poll.
 """
 
 import json
@@ -11,7 +12,7 @@ import os
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,14 @@ class LimitWait:
 
     until: datetime
     message: str
+
+
+@dataclass(frozen=True)
+class ImageBroken:
+    """The image-broken latch: claiming stops until a build passes its smoke check."""
+
+    reason: str
+    at: datetime
 
 
 @dataclass(frozen=True)
@@ -39,6 +48,18 @@ class HostState(Protocol):
 
     def start_limit_wait(self, wait: LimitWait) -> None:
         """Start a Limit wait until `wait.until`; a later reset time replaces an earlier."""
+        ...
+
+    def image_broken(self) -> ImageBroken | None:
+        """The image-broken latch, or None when the image is not known to be broken."""
+        ...
+
+    def set_image_broken(self, broken: ImageBroken) -> None:
+        """Latch the image as broken; claiming stops until it is cleared."""
+        ...
+
+    def clear_image_broken(self) -> None:
+        """Release the latch, because a build passed its smoke check."""
         ...
 
     def webhook(self) -> WebhookState:
@@ -70,6 +91,7 @@ class MemoryHostState:
     def __init__(self) -> None:
         """Start with no Limit wait."""
         self._wait: LimitWait | None = None
+        self._broken: ImageBroken | None = None
         self._webhook = WebhookState()
         self._last_poll: datetime | None = None
 
@@ -82,6 +104,19 @@ class MemoryHostState:
         """Keep the later of this wait and any already held."""
         if self._wait is None or wait.until > self._wait.until:
             self._wait = wait
+
+    def image_broken(self) -> ImageBroken | None:
+        """The latch, if set."""
+        return self._broken
+
+    def set_image_broken(self, broken: ImageBroken) -> None:
+        """Set the latch; the first reason stands until it is cleared."""
+        if self._broken is None:
+            self._broken = broken
+
+    def clear_image_broken(self) -> None:
+        """Release the latch."""
+        self._broken = None
 
     def webhook(self) -> WebhookState:
         """The receiver's state."""
@@ -128,6 +163,7 @@ class FileHostState(MemoryHostState):
             )
         except (ValueError, KeyError, TypeError):
             self._wait = None
+        self._broken = self._read_broken(data)
         try:
             hook = data["webhook"]
             delivered = hook.get("last_delivery")
@@ -141,6 +177,39 @@ class FileHostState(MemoryHostState):
             self._last_poll = datetime.fromisoformat(data["last_poll"])
         except (ValueError, KeyError, TypeError):
             self._last_poll = None
+
+    @staticmethod
+    def _read_broken(data: dict[str, Any]) -> ImageBroken | None:
+        try:
+            latch = data["image_broken"]
+            return ImageBroken(
+                reason=str(latch["reason"]), at=datetime.fromisoformat(latch["at"])
+            )
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _reload_broken(self) -> None:
+        """Take the latch from the file: `depot image build` clears it from another process."""
+        try:
+            self._broken = self._read_broken(json.loads(self._path.read_text()))
+        except (OSError, ValueError):
+            self._broken = None
+
+    def image_broken(self) -> ImageBroken | None:
+        """The latch as the file holds it now, so a build in another process counts."""
+        self._reload_broken()
+        return self._broken
+
+    def set_image_broken(self, broken: ImageBroken) -> None:
+        """Set the latch and write it down."""
+        self._reload_broken()
+        super().set_image_broken(broken)
+        self._write(keep_latch=True)
+
+    def clear_image_broken(self) -> None:
+        """Release the latch and write that down."""
+        super().clear_image_broken()
+        self._write(keep_latch=True)
 
     def start_limit_wait(self, wait: LimitWait) -> None:
         """Keep the later wait and write it down."""
@@ -162,8 +231,17 @@ class FileHostState(MemoryHostState):
         super().record_poll(at)
         self._write()
 
-    def _write(self) -> None:
+    def _write(self, *, keep_latch: bool = False) -> None:
+        # The latch is cleared by another process, so any other write takes it from the
+        # file first and never resurrects it. Setting or clearing it is what changes it.
+        if not keep_latch:
+            self._reload_broken()
         data: dict[str, object] = {}
+        if self._broken is not None:
+            data["image_broken"] = {
+                "reason": self._broken.reason,
+                "at": self._broken.at.isoformat(),
+            }
         if self._wait is not None:
             data["limit_wait"] = {
                 "until": self._wait.until.isoformat(),
