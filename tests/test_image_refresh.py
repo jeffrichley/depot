@@ -16,6 +16,7 @@ from conftest import FakeDocker
 from depot import image as sandbox_image
 from depot.cli import app
 from depot.forge.base import TicketState
+from depot.hoststate import ImageBroken
 from depot.watch import ImageRefresh
 from watch_world import REPO, WatchWorld, make_watch_world
 
@@ -144,6 +145,37 @@ def test_a_failed_smoke_check_leaves_the_old_image_in_use(
     assert chosen().tag == old
     assert fake_docker.tags() == [old]
     assert world.host_state.image_broken() is None
+
+
+def test_a_passing_refresh_clears_the_image_broken_latch(
+    world: WatchWorld, releases: Releases, cli: CliRunner
+) -> None:
+    """A latched host claims again once a refresh builds an image that passes its check."""
+    build(cli, "2.1.0")
+    releases.claude = "2.2.0"
+    world.host_state.set_image_broken(ImageBroken("no plugin", world.clock()))
+    world.add_ticket(1)
+
+    world.watch(polls=2)
+
+    assert world.host_state.image_broken() is None
+    assert world.state(1) is TicketState.IN_REVIEW
+
+
+def test_a_failed_refresh_leaves_the_image_broken_latch(
+    world: WatchWorld, releases: Releases, cli: CliRunner, fake_docker: FakeDocker
+) -> None:
+    """A candidate that fails its check does not resume claiming."""
+    build(cli, "2.1.0")
+    releases.claude = "2.2.0"
+    fake_docker.script_init_line(plugins=[])
+    world.host_state.set_image_broken(ImageBroken("no plugin", world.clock()))
+    world.add_ticket(1)
+
+    world.watch()
+
+    assert world.host_state.image_broken() is not None
+    assert world.state(1) is TicketState.UNCLAIMED
 
 
 def test_tickets_still_run_when_the_refresh_fails(

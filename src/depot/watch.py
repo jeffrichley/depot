@@ -477,8 +477,8 @@ class ImageRefresh:
     newest image on this host, the build and its smoke check run on a background thread,
     so polls and runs carry on. The new image takes its tag only after the smoke check
     passes (see `image.build_image`), so new claims switch over then and not before; runs
-    already going finish on the image they started with. A failed build or check keeps the
-    old image and logs, with no Escalation. `image_pin` in the host config turns it off.
+    already going finish on the image they started with. A passing build also clears the image-broken latch. A failed build or check keeps the
+    old image and the latch and logs, with no Escalation. `image_pin` in the host config turns it off.
     """
 
     def __init__(
@@ -503,7 +503,7 @@ class ImageRefresh:
         if not due or not self._busy.acquire(blocking=False):
             return
         self._last_checked = now
-        self._spawn(self._refresh)
+        self._spawn(lambda: self._refresh(ctx.host_state))
 
     def join(self) -> None:
         """Block until a refresh started on a thread has finished."""
@@ -514,7 +514,7 @@ class ImageRefresh:
         self._thread = threading.Thread(target=job, name="depot-image", daemon=True)
         self._thread.start()
 
-    def _refresh(self) -> None:
+    def _refresh(self, host_state: HostState) -> None:
         try:
             sandbox_image.prepare_docker_env()
             claude = sandbox_image.latest_claude_code_version()
@@ -532,6 +532,7 @@ class ImageRefresh:
                 plugin,
             )
             result = sandbox_image.build_image(claude, plugin)
+            host_state.clear_image_broken()  # the smoke check passed: claiming resumes
             log.info("new claims use sandbox image %s", result.image.tag)
         except Exception:
             log.exception("image refresh failed; keeping the current sandbox image")
