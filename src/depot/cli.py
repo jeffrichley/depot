@@ -31,6 +31,7 @@ from depot.dispatch import Outcome, RunRefusedError, run_ticket
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
 from depot.hoststate import FileHostState, HostState
+from depot.pause import PauseStep
 from depot.reverts import RevertScanStep
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
@@ -345,6 +346,10 @@ def watch(
                 executor=services.executor,
                 wake=wake,
             )
+            # The strike scan and the Pause tripwire run before the Merge lane, so a
+            # Pause opened this poll stops the lane in the same poll.
+            revert_scan = RevertScanStep()  # ticket #37
+            daemon.steps[:0] = [revert_scan, PauseStep(revert_scan.last)]  # ticket #38
             daemon.steps.extend(_poll_steps(services))
             stop = threading.Event()
             interval = _interval_reader(path)
@@ -406,7 +411,6 @@ def _start_webhook(  # noqa: PLR0913 - the pieces the receiver wires to
 def _poll_steps(services: Services) -> list[PollStep]:
     """The steps that follow the claim step, one line each as tickets add them."""
     return [
-        RevertScanStep(),  # ticket #37
         services.image_refresh or ImageRefresh(),  # ticket #40
     ]
 

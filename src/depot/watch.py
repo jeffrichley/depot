@@ -354,7 +354,7 @@ class Daemon:
             1
             for repo in ctx.host.repos
             for entry in ctx.forge.lane_queue(repo)
-            if entry.merging
+            if entry.merging and ctx.forge.pause_issue(repo) is None
         )
         with self._lock:
             held = list(self._inflight)
@@ -411,6 +411,8 @@ class Daemon:
         """
         for repo in self._workable_repos(ctx):
             try:
+                if ctx.forge.pause_issue(repo) is not None:
+                    continue  # Paused (ticket #38): the lane stops, claims go on
                 queue = ctx.forge.lane_queue(repo)
                 head = next((e for e in queue if e.merging), None)
                 if head is None and queue:

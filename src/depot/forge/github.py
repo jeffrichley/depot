@@ -46,6 +46,7 @@ from depot.forge.base import (
     Tier,
     Token,
 )
+from depot.forge.github_pause import GitHubPause
 from depot.forge.github_reverts import GitHubReverts
 
 API_URL = "https://api.github.com"
@@ -64,6 +65,12 @@ mutation($id: ID!, $sha: GitObjectID!) {
   enablePullRequestAutoMerge(input: {
     pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $sha
   }) { pullRequest { number } }
+}
+"""
+
+DISARM_MUTATION = """
+mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { number } }
 }
 """
 
@@ -194,6 +201,7 @@ class GitHubForge:
         self._client = client or httpx.Client(base_url=API_URL, timeout=30)
         self._write_tokens: dict[str, Token] = {}
         self._reverts = GitHubReverts(self._call, clock)
+        self._pause = GitHubPause(self._call, self._reverts)
 
     # --- HTTP ---------------------------------------------------------------------
 
@@ -987,6 +995,37 @@ class GitHubForge:
     def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
         """Per-Tier counts of Depot PRs merged since `since`."""
         return self._reverts.revert_counts(repo, since)
+
+    # --- Pause tripwire (ticket #38): the encoding is in `github_pause` ------------
+
+    def pause_issue(self, repo: str) -> str | None:
+        """The open Pause issue of `repo`, if any."""
+        return self._pause.pause_issue(repo)
+
+    def unrecorded_strikes(self, repo: str, since: datetime) -> list[PullRequestRef]:
+        """Struck T0/T1 Depot PRs that no Pause issue names yet."""
+        return self._pause.unrecorded_strikes(repo, since)
+
+    def record_strike(self, repo: str, pr: PullRequestRef, why: str) -> str:
+        """Open the Pause issue or comment on the open one."""
+        return self._pause.record_strike(repo, pr, why)
+
+    def disarm_merge(self, pr: PullRequestRef) -> None:
+        """Disable auto-merge on `pr`; a PR with none armed is left alone."""
+        token = self.write_token(pr.repo).value
+        response = self._request(
+            "POST",
+            "/graphql",
+            token,
+            json={
+                "query": DISARM_MUTATION,
+                "variables": {"id": self._pull(pr, token)["node_id"]},
+            },
+        )
+        _ok(response, f"disarm auto-merge on {pr.repo}#{pr.number}")
+        errors = response.json().get("errors")
+        if errors and "not enabled" not in str(errors).lower():
+            raise ForgeError(f"GitHub could not disarm {pr.repo}#{pr.number}: {errors}")
 
 
 _MODE = re.compile(r"^(?:old mode|new mode|new file mode|deleted file mode) (\d+)$")
