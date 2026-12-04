@@ -1,12 +1,17 @@
 """The Merge lane: T0/T1 pull requests merge one at a time per repo, only at their SHA.
 
 The lane is rebuilt from the Forge on every poll (`Forge.lane_queue`), so a restart
-resumes the same head. `MergeLane.advance` moves the head one step per poll:
+resumes the same head. `MergeLane.advance` moves the head one step per poll. Each
+step first re-reads `depot.toml` from the default branch: a missing or invalid one, or
+`auto_merge = false` set after the Bar stamped the PR, sends it to Jeff as T2 (the
+brake stops queued PRs too). Then:
 
 1. behind its base: update the branch (a conflict goes to `on_conflict`, the seam the
    Resolver fills, `depot.resolver`; `escalate_conflict` is the handler that just
    escalates);
-2. the required check red: escalate; unfinished: wait;
+2. the required check red: T2. Only the head runs CI (story 55), so a red check on
+   it cannot be waited out or retried by the lane; it leaves the lane for Jeff instead
+   of blocking the PRs behind it. Unfinished: wait;
 3. green on a head the Bar did not classify: **re-stamp** the Tier to this head if the
    PR's own diff is byte-identical to the classified one, otherwise **re-assess** it
    through the Bar; either way arming waits for the next poll;
@@ -21,8 +26,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from depot.assessor import RunnerAssessor
-from depot.bar import run_bar
-from depot.config import HostConfig, parse_repo_config
+from depot.bar import load_repo_config, run_bar
+from depot.config import ConfigError, HostConfig, RepoConfig
 from depot.forge.base import (
     BranchConflictError,
     Classification,
@@ -90,6 +95,20 @@ class MergeLane:
     def advance(self, head: LanePR) -> None:
         """Take `head` one step toward merged, or out of the lane."""
         ref = head.ref
+        try:
+            config = load_repo_config(self.forge, ref.repo)
+        except ConfigError as error:
+            self.forge.set_tier(
+                ref, Tier.T2, f"Auto-merge cannot be confirmed from depot.toml: {error}"
+            )
+            return
+        if not config.auto_merge:
+            self.forge.set_tier(
+                ref,
+                Tier.T2,
+                "`auto_merge = false` in depot.toml, so it waits for Jeff.",
+            )
+            return
         diff = self.forge.read_diff(ref)
         sha = diff.head_sha
         status = self.forge.gate_status(ref, sha)
@@ -99,10 +118,11 @@ class MergeLane:
             self.forge.set_tier(
                 ref,
                 Tier.T2,
-                f"A required check failed on `{sha[:12]}`, so it cannot merge.",
+                f"A required check failed on `{sha[:12]}`, so it cannot merge. Only the "
+                "lane head runs CI, so it leaves the lane for Jeff.",
             )
         elif status is GateStatus.PASSING:
-            self._arm(head, diff)
+            self._arm(head, diff, config)
         # PENDING waits; MERGED and HEAD_MOVED leave nothing to do this poll.
 
     def _update(self, head: LanePR) -> None:
@@ -113,7 +133,7 @@ class MergeLane:
         except HeadMovedError:
             log.info("%s#%s moved during update-branch", head.ref.repo, head.ref.number)
 
-    def _arm(self, head: LanePR, diff: PullRequestDiff) -> None:
+    def _arm(self, head: LanePR, diff: PullRequestDiff, config: RepoConfig) -> None:
         ref = head.ref
         match stamp_needed(self.forge.read_classification(ref), diff):
             case Stamp.CURRENT:
@@ -124,12 +144,10 @@ class MergeLane:
             case Stamp.RESTAMP:
                 self.forge.record_classification(ref, diff.head_sha, diff.digest)
             case Stamp.REASSESS:
-                self._reassess(head)
+                self._reassess(head, config)
 
-    def _reassess(self, head: LanePR) -> None:
+    def _reassess(self, head: LanePR, config: RepoConfig) -> None:
         ref = head.ref
-        toml = self.forge.read_depot_toml(ref.repo)
-        config = parse_repo_config(toml or "")
         assessor = RunnerAssessor(self.forge, self.runner, self.host, head.ticket)
         try:
             decision = run_bar(self.forge, ref, head.ticket, config, assessor)

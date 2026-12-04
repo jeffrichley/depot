@@ -243,6 +243,27 @@ def test_a_repo_with_an_unsound_gate_is_never_armed(world: WatchWorld) -> None:
     assert not world.forge.is_armed(pr)
 
 
+@pytest.mark.parametrize(
+    "toml",
+    ["auto_merge = false\n", None, "auto_merge = ["],
+    ids=["brake on", "depot.toml missing", "depot.toml invalid"],
+)
+def test_a_queued_pr_leaves_the_lane_when_depot_toml_stops_allowing_auto_merge(
+    world: WatchWorld, toml: str | None
+) -> None:
+    """The brake (or a missing or broken depot.toml) set after the Bar stamped a PR
+    still stops it: the lane reads the default branch again and sends it to Jeff."""
+    [pr] = open_prs(world, DOCS)
+    world.forge.run_ci(pr, True)
+    world.forge.add_repo(REPO, depot_toml=toml)
+
+    world.watch(polls=3)
+
+    assert not world.forge.is_armed(pr)
+    assert world.forge.pr_escalated(pr)
+    assert world.forge.merged_prs(REPO) == []
+
+
 # --- re-stamp vs re-assess is decided by diff identity (a pure unit) -----------------
 
 

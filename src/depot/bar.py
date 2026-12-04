@@ -14,7 +14,7 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Protocol
 
-from depot.config import RepoConfig
+from depot.config import ConfigError, RepoConfig, parse_repo_config
 from depot.forge.base import (
     FileChange,
     Forge,
@@ -260,6 +260,18 @@ def render_why(decision: Decision, image_tag: str) -> str:
     lines += [f"| `{f.path}` | {f.rule} |" for f in decision.files]
     lines += ["", f"Image: `{image_tag}`"]
     return "\n".join(lines)
+
+
+def load_repo_config(forge: Forge, repo: str) -> RepoConfig:
+    """The `depot.toml` on `repo`'s default branch, never a PR's own.
+
+    Raises:
+        ConfigError: There is none, or it is invalid. Callers fail closed: T2.
+    """
+    text = forge.read_depot_toml(repo)
+    if text is None:
+        raise ConfigError(f"{repo} has no depot.toml on the default branch")
+    return parse_repo_config(text, f"{repo} depot.toml")
 
 
 def run_bar(

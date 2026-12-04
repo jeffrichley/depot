@@ -15,7 +15,8 @@ import logging
 
 from waystation import RunConflicted, RunFailed, RunSucceeded, TimedOut
 
-from depot.config import ConfigError, HostConfig, parse_repo_config
+from depot.bar import load_repo_config
+from depot.config import ConfigError, HostConfig
 from depot.forge.base import (
     Forge,
     ForgeError,
@@ -120,7 +121,7 @@ def _resolve(forge: Forge, runner: Runner, host: HostConfig, head: LanePR) -> No
     if pr is None:
         raise _Escalate("its open PR could not be found.")
     before = forge.read_diff(ref)
-    config = parse_repo_config(forge.read_depot_toml(ref.repo) or "")
+    config = load_repo_config(forge, ref.repo)
     request = ResolveRequest(
         repo=ref.repo,
         pr_number=ref.number,
