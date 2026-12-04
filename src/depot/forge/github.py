@@ -15,7 +15,7 @@ import jwt
 from depot.config import Credentials
 from depot.forge.base import (
     TOKEN_MIN_REMAINING_SECONDS,
-    AppNotInstalled,
+    AppNotInstalledError,
     ForgeError,
     GateReport,
     Scope,
@@ -78,8 +78,8 @@ class GitHubForge:
 
     def _installation_id(self, repo: str) -> int:
         response = self._request("GET", f"/repos/{repo}/installation", self._app_jwt())
-        if response.status_code == 404:
-            raise AppNotInstalled(repo)
+        if response.status_code == httpx.codes.NOT_FOUND:
+            raise AppNotInstalledError(repo)
         _ok(response, f"find the App's installation on {repo}")
         return int(response.json()["id"])
 
@@ -131,7 +131,7 @@ class GitHubForge:
             token,
             accept="application/vnd.github.raw+json",
         )
-        if response.status_code == 404:
+        if response.status_code == httpx.codes.NOT_FOUND:
             return None
         _ok(response, f"read depot.toml on {repo}")
         return response.text

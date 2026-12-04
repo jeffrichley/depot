@@ -6,6 +6,7 @@ from depot.config import (
     DEFAULT_PROTECTED,
     DEFAULT_T0,
     ConfigError,
+    Credentials,
     load_host_config,
     parse_repo_config,
     resolve_config_path,
@@ -156,3 +157,43 @@ def test_invalid_depot_toml_is_refused(text: str) -> None:
     """Wrong types, unknown keys (no Playbook key) and bad TOML are config errors."""
     with pytest.raises(ConfigError):
         parse_repo_config(text)
+
+
+def test_credentials_come_from_the_environment_as_pem_or_base64(
+    tmp_path: Path,
+) -> None:
+    """The key is accepted raw, as base64, or from a file; the id is required."""
+    import base64
+
+    pem = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n"
+    key_file = tmp_path / "key.pem"
+    key_file.write_text(pem)
+
+    raw = Credentials.from_env({"DEPOT_APP_ID": "1", "DEPOT_APP_PRIVATE_KEY": pem})
+    b64 = Credentials.from_env(
+        {
+            "DEPOT_APP_ID": "1",
+            "DEPOT_APP_PRIVATE_KEY": base64.b64encode(pem.encode()).decode(),
+        }
+    )
+    from_file = Credentials.from_env(
+        {"DEPOT_APP_ID": "1", "DEPOT_APP_PRIVATE_KEY_FILE": str(key_file)}
+    )
+
+    assert raw.private_key == b64.private_key == from_file.private_key == pem
+    assert "abc" not in repr(raw)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {},
+        {"DEPOT_APP_ID": "1"},
+        {"DEPOT_APP_ID": "1", "DEPOT_APP_PRIVATE_KEY": "!!not base64!!"},
+        {"DEPOT_APP_ID": "1", "DEPOT_APP_PRIVATE_KEY_FILE": "/nonexistent/key"},
+    ],
+)
+def test_incomplete_credentials_are_refused(env: dict[str, str]) -> None:
+    """Missing id or key, an unreadable key file, or a junk key is a config error."""
+    with pytest.raises(ConfigError):
+        Credentials.from_env(env)

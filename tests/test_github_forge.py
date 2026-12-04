@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from depot.config import Credentials
-from depot.forge.base import AppNotInstalled, Scope
+from depot.forge.base import AppNotInstalledError, Scope
 from depot.forge.github import GitHubForge
 
 REPO = "jeffrichley/proving"
@@ -123,7 +123,10 @@ def test_sandbox_token_is_requested_for_one_repo_with_issues_and_contents_read(
     token = forge.sandbox_token(REPO)
 
     assert github.mint_bodies == [
-        {"repositories": ["proving"], "permissions": {"issues": "read", "contents": "read"}}
+        {
+            "repositories": ["proving"],
+            "permissions": {"issues": "read", "contents": "read"},
+        }
     ]
     assert token.repositories == ("proving",)
 
@@ -159,11 +162,13 @@ def test_an_uninstalled_repo_raises_app_not_installed(
     """A 404 on the installation lookup means the App is not on that repo."""
     github.installed.clear()
 
-    with pytest.raises(AppNotInstalled):
+    with pytest.raises(AppNotInstalledError):
         forge.sandbox_token(REPO)
 
 
-def test_depot_toml_text_and_its_absence(forge: GitHubForge, github: FakeGitHub) -> None:
+def test_depot_toml_text_and_its_absence(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
     """The file's text comes back; a 404 is None."""
     assert forge.read_depot_toml(REPO) == "auto_merge = true\n"
 

@@ -1,0 +1,95 @@
+"""`depot check`: validate setup before the daemon runs.
+
+This slice covers host config, each repo's App installation and tokens, `depot.toml`
+and Gate config. Docker and the image smoke check arrive with the image manager.
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from pydantic import BaseModel
+
+from depot.config import ConfigError, HostConfig, parse_repo_config
+from depot.forge.base import AppNotInstalledError, Forge, ForgeError
+
+
+class Status(StrEnum):
+    """A check's outcome: `INVALID` is a config error (exit 2), `FAIL` exit 1."""
+
+    OK = "ok"
+    FAIL = "fail"
+    INVALID = "invalid"
+
+
+class CheckResult(BaseModel):
+    """One check on one repo."""
+
+    name: str
+    repo: str
+    status: Status
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class Services:
+    """What a command needs from the outside; tests inject a FakeForge."""
+
+    forge: Forge
+
+
+def exit_code(results: list[CheckResult]) -> int:
+    """2 if any config is invalid, else 1 if any check failed, else 0."""
+    statuses = {r.status for r in results}
+    if Status.INVALID in statuses:
+        return 2
+    return 1 if Status.FAIL in statuses else 0
+
+
+def _check_repo(repo: str, forge: Forge) -> list[CheckResult]:
+    results: list[CheckResult] = []
+
+    def add(name: str, status: Status, detail: str = "") -> None:
+        results.append(CheckResult(name=name, repo=repo, status=status, detail=detail))
+
+    try:
+        forge.write_token(repo)
+    except AppNotInstalledError as error:
+        add("app installed", Status.FAIL, str(error))
+        return results
+    except ForgeError as error:
+        add("app installed", Status.FAIL, str(error))
+        return results
+    add("app installed", Status.OK)
+
+    try:
+        forge.sandbox_token(repo)
+        add("sandbox token", Status.OK)
+    except ForgeError as error:
+        add("sandbox token", Status.FAIL, str(error))
+
+    try:
+        text = forge.read_depot_toml(repo)
+        if text is None:
+            add("depot.toml", Status.FAIL, "no depot.toml on the default branch")
+        else:
+            parse_repo_config(text, f"{repo} depot.toml")
+            add("depot.toml", Status.OK)
+    except ConfigError as error:
+        add("depot.toml", Status.INVALID, str(error))
+    except ForgeError as error:
+        add("depot.toml", Status.FAIL, str(error))
+
+    try:
+        report = forge.verify_gate_config(repo)
+        if report.ok:
+            add("gate config", Status.OK)
+        else:
+            add("gate config", Status.FAIL, "; ".join(report.problems))
+    except ForgeError as error:
+        add("gate config", Status.FAIL, str(error))
+    return results
+
+
+def run_checks(host: HostConfig, forge: Forge) -> list[CheckResult]:
+    """Run every check on every repo of the Watch list."""
+    return [result for repo in host.repos for result in _check_repo(repo, forge)]

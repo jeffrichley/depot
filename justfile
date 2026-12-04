@@ -38,6 +38,13 @@ test:
 stress count="5":
     uv run pytest -q -n 4 --count={{count}} --junitxml=stress-report.xml
 
+# Outside the gate: the GitHub leg of the Forge contract suite, live against the
+# proving-ground repo. Needs the App credentials in the environment (DEPOT_APP_ID and
+# DEPOT_APP_PRIVATE_KEY or DEPOT_APP_PRIVATE_KEY_FILE) and DEPOT_CONTRACT_UNINSTALLED_REPO;
+# DEPOT_CONTRACT_REPO defaults to jeffrichley/depot-proving-ground.
+contract:
+    DEPOT_CONTRACT=1 uv run pytest tests/test_forge_contract.py -k github -p no:randomly --no-cov
+
 # The commit hooks: the fast checks and a secret scan before a commit, the message
 # convention on it, and a secret scan of what a push sends.
 install-hooks:

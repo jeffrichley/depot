@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from depot.forge.base import AppNotInstalled, GateReport, Scope, Token
+from depot.forge.base import AppNotInstalledError, GateReport, Scope, Token
 
 WRITE_PERMISSIONS = {
     "contents": "write",
@@ -37,7 +37,7 @@ class FakeForge:
 
     def _require_installed(self, repo: str) -> None:
         if repo not in self._depot_tomls:
-            raise AppNotInstalled(repo)
+            raise AppNotInstalledError(repo)
 
     def _mint(self, repo: str, permissions: dict[str, str]) -> Token:
         self._require_installed(repo)

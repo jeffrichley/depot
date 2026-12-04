@@ -13,7 +13,7 @@ from datetime import datetime
 import pytest
 
 from depot.config import Credentials, parse_repo_config
-from depot.forge.base import AppNotInstalled, Forge, Scope
+from depot.forge.base import AppNotInstalledError, Forge, Scope
 from depot.forge.fake import FakeForge
 from depot.forge.github import GitHubForge
 
@@ -86,10 +86,10 @@ def test_write_token_can_write_contents_pull_requests_and_issues(world: World) -
 
 
 def test_a_repo_without_the_app_refuses_both_tokens(world: World) -> None:
-    """Minting on a repo the App is not installed on raises AppNotInstalled."""
-    with pytest.raises(AppNotInstalled):
+    """Minting on a repo the App is not installed on raises AppNotInstalledError."""
+    with pytest.raises(AppNotInstalledError):
         world.forge.write_token(world.uninstalled_repo)
-    with pytest.raises(AppNotInstalled):
+    with pytest.raises(AppNotInstalledError):
         world.forge.sandbox_token(world.uninstalled_repo)
 
 

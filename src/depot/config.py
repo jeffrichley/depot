@@ -143,7 +143,9 @@ def load_host_config(path: Path) -> HostConfig:
     try:
         text = path.read_text()
     except OSError as error:
-        raise ConfigError(f"host config {path}: cannot read ({error.strerror})") from error
+        raise ConfigError(
+            f"host config {path}: cannot read ({error.strerror})"
+        ) from error
     data = _parse_toml(text, f"host config {path}")
     try:
         return HostConfig.model_validate(data)
@@ -163,7 +165,7 @@ def parse_repo_config(text: str, source: str = "depot.toml") -> RepoConfig:
 class Credentials(BaseModel):
     """The GitHub App's identity, from the environment only."""
 
-    model_config = ConfigDict(frozen=True, repr=False)
+    model_config = ConfigDict(frozen=True)
 
     app_id: str
     private_key: str
@@ -198,7 +200,9 @@ class Credentials(BaseModel):
             if not value
         ]
         if missing or app_id is None or key is None:
-            raise ConfigError("missing credentials in the environment: " + ", ".join(missing))
+            raise ConfigError(
+                "missing credentials in the environment: " + ", ".join(missing)
+            )
         if not re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", key):
             try:
                 key = base64.b64decode(key, validate=True).decode()

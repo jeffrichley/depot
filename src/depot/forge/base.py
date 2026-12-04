@@ -21,7 +21,7 @@ class ForgeError(Exception):
     """A Forge verb could not do what it was asked."""
 
 
-class AppNotInstalled(ForgeError):
+class AppNotInstalledError(ForgeError):
     """Depot's App is not installed on a repo it was asked to work on."""
 
     def __init__(self, repo: str) -> None:
@@ -68,7 +68,7 @@ class Forge(Protocol):
         """Mint (or reuse, if >10 min remain) the host's write token for `repo`.
 
         Raises:
-            AppNotInstalled: the App is not installed on `repo`.
+            AppNotInstalledError: the App is not installed on `repo`.
         """
         ...
 
@@ -76,7 +76,7 @@ class Forge(Protocol):
         """Mint a fresh per-run token: `issues: read` and `contents: read`, one repo.
 
         Raises:
-            AppNotInstalled: the App is not installed on `repo`.
+            AppNotInstalledError: the App is not installed on `repo`.
         """
         ...
 
