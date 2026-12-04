@@ -47,6 +47,22 @@ def at(world: World, moment: datetime) -> None:
     world.clock = lambda: moment
 
 
+# --- Labelling at claim time ----------------------------------------------------------
+
+
+def test_a_failure_to_label_at_claim_time_gives_the_ticket_back(world: World) -> None:
+    """Depot's own labelling trouble is no reason to send the Ticket to Jeff."""
+    world.forge.fail_claim_labelling(REPO, 5)
+
+    code, _ = world.run()
+
+    assert code == 1
+    assert world.state() is TicketState.UNCLAIMED
+    assert world.forge.escalation_reason(REPO, 5) is None
+    assert world.forge.release_reason(REPO, 5) is not None
+    assert world.forge.pull_requests() == []
+
+
 # --- Max limit hit ---------------------------------------------------------------------
 
 

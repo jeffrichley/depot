@@ -20,6 +20,7 @@ from depot.config import Credentials
 from depot.forge.base import (
     AlreadyClaimedError,
     Claim,
+    ForgeError,
     PullRequestRef,
     TicketState,
     Tier,
@@ -38,6 +39,11 @@ class FakeIssues:
         self.pulls: list[dict[str, Any]] = []
         self.escalated: list[dict[str, Any]] = []
         self.before_claim_read: Callable[[], None] | None = None
+        # Labels that exist on the repo; adding an unknown one makes GitHub create it.
+        self.repo_labels: set[str] = set()
+        # A rival's creation of a new label lands just before ours: ours gets a 422.
+        self.race_on_new_labels = False
+        self.refuse_labels = False
         self.parent: dict[str, Any] | None = None
         self._next_id = 100
 
@@ -85,8 +91,24 @@ class FakeIssues:
         if path == f"/repos/{REPO}/issues/5/comments" and method == "POST":
             comment = self.add_comment(json.loads(request.content)["body"])
             return httpx.Response(201, json=comment)
+        if path == f"/repos/{REPO}/labels" and method == "POST":
+            name = json.loads(request.content)["name"]
+            if name in self.repo_labels:
+                return httpx.Response(
+                    422,
+                    json={"errors": [{"resource": "Label", "code": "already_exists"}]},
+                )
+            self.repo_labels.add(name)
+            return httpx.Response(201, json={"name": name})
         if path == f"/repos/{REPO}/issues/5/labels" and method == "POST":
             added = json.loads(request.content)["labels"]
+            fresh = [n for n in added if n not in self.repo_labels]
+            if self.refuse_labels or (self.race_on_new_labels and fresh):
+                self.repo_labels.update(fresh)
+                return httpx.Response(
+                    422, json={"errors": [{"resource": "Label", "code": "invalid"}]}
+                )
+            self.repo_labels.update(added)
             self.labels += [n for n in added if n not in self.labels]  # idempotent
             return httpx.Response(200, json=[])
         if re.fullmatch(rf"/repos/{REPO}/issues/5/labels/.+", path):
@@ -185,6 +207,27 @@ def test_a_claim_that_is_oldest_holds_the_ticket(
     forge.claim_ticket(REPO, 5, claim())
 
     assert forge.get_ticket(REPO, 5).state is TicketState.RUNNING
+
+
+def test_a_claim_survives_losing_the_race_to_create_its_label(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """A rival creates `depot:running` first: our 422 is no failure, the claim holds."""
+    issues.race_on_new_labels = True
+
+    forge.claim_ticket(REPO, 5, claim())
+
+    assert forge.get_ticket(REPO, 5).state is TicketState.RUNNING
+
+
+def test_a_label_the_forge_still_refuses_after_the_retry_is_an_error(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """Only a label race is forgiven; a label GitHub keeps refusing raises."""
+    issues.refuse_labels = True
+
+    with pytest.raises(ForgeError):
+        forge.claim_ticket(REPO, 5, claim())
 
 
 def test_a_claim_loses_to_an_older_claim_comment_and_withdraws_itself(

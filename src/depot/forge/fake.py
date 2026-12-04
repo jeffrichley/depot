@@ -39,6 +39,7 @@ from depot.forge.base import (
     Tier,
     TierCounts,
     Token,
+    ticket_of_branch,
 )
 
 WRITE_PERMISSIONS = {
@@ -120,6 +121,7 @@ class FakeForge:
         self._pr_bodies: dict[int, str] = {}
         self._ticket_escalations: dict[tuple[str, int], str] = {}
         self._claim_lost_to_other: set[tuple[str, int]] = set()
+        self._label_failures: set[tuple[str, int]] = set()
         self.minted_tokens: list[Token] = []
         # Run failure handling (ticket #28)
         self._released: dict[tuple[str, int], str] = {}
@@ -277,6 +279,9 @@ class FakeForge:
             raise AlreadyClaimedError(f"{repo}#{number} was claimed by another host")
         if ticket.state is not TicketState.UNCLAIMED:
             raise AlreadyClaimedError(f"{repo}#{number} is {ticket.state.value}")
+        if key in self._label_failures:
+            self._label_failures.discard(key)
+            raise ForgeError(f"GitHub refused to label {repo}#{number}: 422")
         self._claims[key] = claim
         self._claimed_at[key] = self._clock()
         self._set_state(repo, number, TicketState.RUNNING)
@@ -290,6 +295,10 @@ class FakeForge:
                     "last_comment_id": edit.get("last_comment_id"),
                 }
             )
+
+    def fail_claim_labelling(self, repo: str, number: int) -> None:
+        """Make the next claim of this Ticket fail while labelling it, as GitHub can."""
+        self._label_failures.add((repo, number))
 
     def find_open_pr(self, repo: str, number: int) -> PullRequest | None:
         """The open PR for the Ticket, if any."""
@@ -307,7 +316,7 @@ class FakeForge:
         """Jeff closes a Depot PR without merging it."""
         self._prs.remove(pr)
         self._closed_unmerged_prs.append(pr)
-        ticket = self._ticket_of_branch(pr.branch)
+        ticket = ticket_of_branch(pr.branch)
         if ticket is not None:
             self._closed_unmerged.add((pr.repo, ticket))
 
@@ -332,7 +341,7 @@ class FakeForge:
     def open_pr(
         self, repo: str, number: int, branch: str, title: str, body: str
     ) -> PullRequest:
-        """Open a PR, move the Ticket to review and escalate the PR (fail closed)."""
+        """Open an unclassified PR (no Tier, not escalated) and move the Ticket to review."""
         self._ticket(repo, number)
         pr = PullRequest(
             repo=repo,
@@ -344,9 +353,6 @@ class FakeForge:
         self._pr_created[pr.number] = self._clock()
         self._pr_titles[pr.number] = title
         self._pr_bodies[pr.number] = body
-        self._pr_escalated.add(pr.number)
-        self._tiers[pr.number] = Tier.T2
-        self._whys[pr.number] = "The Bar has not run, so this PR fails closed: T2."
         self._diffs[pr.number] = PullRequestDiff(
             head_sha=f"head-{pr.number}", files=self._next_diff
         )
@@ -404,6 +410,10 @@ class FakeForge:
         """Make reading a PR's diff fail, as GitHub does for a diff too large."""
         self._fail_diff = True
 
+    def heal_diff_reads(self) -> None:
+        """Make reading a PR's diff work again."""
+        self._fail_diff = False
+
     def read_diff(self, pr: PullRequestRef) -> PullRequestDiff:
         """The diff scripted for the PR, at the PR's current head."""
         if self._fail_diff:
@@ -415,6 +425,21 @@ class FakeForge:
     def read_claim(self, repo: str, number: int) -> Claim | None:
         """The claim recorded for the Ticket, if any."""
         return self._claims.get((repo, number))
+
+    def unclassified_prs(self, repo: str) -> list[PullRequest]:
+        """Open Depot PRs of `repo` with no Tier, in the order they opened."""
+        self._require_installed(repo)
+        return [
+            pr
+            for pr in self._prs
+            if pr.repo == repo
+            and pr.branch.startswith("depot/")
+            and pr.number not in self._tiers
+        ]
+
+    def read_tier(self, pr: PullRequestRef) -> Tier | None:
+        """The PR's Tier, or None while it is unclassified."""
+        return self._tiers.get(pr.number)
 
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
         """Replace the PR's Tier, edit its one why-comment, set its escalation."""
@@ -429,9 +454,9 @@ class FakeForge:
             self._lane.add(pr.number)
             self._queued.setdefault(pr.number, (self._clock(), len(self._queued)))
 
-    def tier_of(self, pr: PullRequest) -> Tier:
-        """The one Tier the PR carries."""
-        return self._tiers[pr.number]
+    def tier_of(self, pr: PullRequest) -> Tier | None:
+        """The one Tier the PR carries, or None while it is unclassified."""
+        return self._tiers.get(pr.number)
 
     def why_of(self, pr: PullRequest) -> str:
         """The text of the PR's one why-comment."""
@@ -454,7 +479,7 @@ class FakeForge:
         for pr in self._prs:
             ref = PullRequestRef(repo=repo, number=pr.number)
             pull = self._pulls.get(ref)
-            ticket = self._ticket_of_branch(pr.branch)
+            ticket = ticket_of_branch(pr.branch)
             if (
                 pr.repo != repo
                 or pr.number not in self._lane
@@ -473,11 +498,6 @@ class FakeForge:
                 )
             )
         return sorted(found, key=lambda e: self._queued[e.ref.number])
-
-    @staticmethod
-    def _ticket_of_branch(branch: str) -> int | None:
-        head = branch.removeprefix("depot/").partition("-")[0]
-        return int(head) if branch.startswith("depot/") and head.isdigit() else None
 
     def mark_merging(self, pr: PullRequestRef) -> None:
         """Mark `pr` as the lane head."""
@@ -1095,9 +1115,9 @@ class FakeForge:
                 continue
             created = self._pr_created[pr.number]
             merged_at = self._pr_merged_at.get(pr.number)
-            tier = self._tiers.get(pr.number, Tier.T2)
+            tier = self._tiers.get(pr.number)
             decision = self._decisions.get(ref)
-            ticket = self._ticket_of_branch(pr.branch)
+            ticket = ticket_of_branch(pr.branch)
             found.append(
                 PullHistory(
                     repo=repo,

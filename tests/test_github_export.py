@@ -174,15 +174,15 @@ def test_a_pr_with_only_the_older_classified_mark_still_gives_its_head(
     assert found.classified_sha == SHA
 
 
-def test_an_untiered_pr_counts_as_t2_but_says_it_was_never_marked(
+def test_an_unclassified_pr_has_no_tier_and_says_it_was_never_marked(
     forge: GitHubForge, github: ExportGitHub
 ) -> None:
-    """Depot fails closed on a PR with no Tier label; the export says that is what it did."""
+    """A PR with no Tier label is unclassified: the export gives it no Tier."""
     github.pulls[5] = {**pull(5, merged_at=None), "state": "open"}
 
     [found] = forge.pull_history(REPO, SINCE)
 
-    assert (found.tier, found.tier_marked) == (Tier.T2, False)
+    assert (found.tier, found.tier_marked) == (None, False)
     assert found.merged_at is None
 
 

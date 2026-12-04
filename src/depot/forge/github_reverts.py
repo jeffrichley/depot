@@ -59,8 +59,13 @@ def _is_merged_depot_pr(data: dict[str, Any]) -> bool:
 
 
 def tier_of(labels: set[str]) -> Tier:
-    """The Tier label a PR carries; a PR with none fails closed as T2."""
-    return next((t for t in Tier if f"depot:{t.value}" in labels), Tier.T2)
+    """The Tier label a PR carries; for revert counts, a merged PR with none is T2."""
+    return marked_tier(labels) or Tier.T2
+
+
+def marked_tier(labels: set[str]) -> Tier | None:
+    """The Tier label a PR carries, or None when the Bar has not classified it."""
+    return next((t for t in Tier if f"depot:{t.value}" in labels), None)
 
 
 class GitHubReverts:

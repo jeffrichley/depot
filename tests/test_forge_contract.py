@@ -8,6 +8,7 @@ the PR gate runs the fake leg alone, so the fake cannot drift from the real adap
 import os
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -436,6 +437,23 @@ def test_a_claim_makes_the_ticket_running_and_counted(world: World) -> None:
     assert count == before + 1
 
 
+def test_three_claims_made_at_once_all_succeed(world: World) -> None:
+    """Parallel first claims share the new running label: none loses it to a race."""
+    numbers = [ticket_of(world) for _ in range(3)]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(world.forge.claim_ticket, world.repo, n, sample_claim())
+            for n in numbers
+        ]
+        for future in futures:
+            future.result()
+
+    assert {world.forge.get_ticket(world.repo, n).state for n in numbers} == {
+        TicketState.RUNNING
+    }
+
+
 def test_a_second_claim_on_the_same_ticket_is_refused(world: World) -> None:
     """A claimed Ticket cannot be claimed again."""
     number = ticket_of(world)
@@ -479,6 +497,32 @@ def test_an_opened_pr_is_findable_and_moves_the_ticket_to_review(
 
     assert world.forge.find_open_pr(world.repo, number) == pr
     assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
+
+
+def test_a_new_pr_is_unclassified_until_it_is_stamped_with_a_tier(
+    world: World,
+) -> None:
+    """An opened PR has no Tier and is listed as unclassified; a stamp takes it off."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+
+    assert world.forge.read_tier(ref) is None
+    assert pr in eventually(
+        lambda: world.forge.unclassified_prs(world.repo), lambda found: pr in found
+    )
+
+    world.forge.set_tier(ref, Tier.T1, "cleared")
+
+    assert world.forge.read_tier(ref) is Tier.T1
+    assert pr not in eventually(
+        lambda: world.forge.unclassified_prs(world.repo), lambda found: pr not in found
+    )
 
 
 def test_a_ticket_whose_pr_was_closed_unmerged_is_released_back_in_line(

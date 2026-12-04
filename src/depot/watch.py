@@ -1,8 +1,9 @@
 """`depot watch`: the daemon loop over the same run path as `depot run`.
 
 One `Daemon` per host, held by a lockfile. Each `poll` re-reads the host config, then
-runs its **steps** in order. The first three are `lane_step` (the Merge lane), `release_step` (Tickets whose PR
-was closed unmerged go back in line) and `claim_step`, which selects Tickets and hands
+runs its **steps** in order. The first four are `lane_step` (the Merge lane), `release_step` (Tickets whose PR
+was closed unmerged go back in line), `bar_step` (PRs no Tier has been given yet get the
+Bar) and `claim_step`, which selects Tickets and hands
 each to `run_ticket` on a worker thread, the very function `depot run` calls, so
 claim, guard, failure handling and the PR are never forked.
 
@@ -28,14 +29,20 @@ from types import TracebackType
 from typing import Protocol, Self
 
 from depot import image as sandbox_image
+from depot.assessor import RunnerAssessor
+from depot.bar import load_repo_config, run_bar
 from depot.config import ConfigError, HostConfig
 from depot.dispatch import RunRefusedError, claiming_stopped, run_ticket
 from depot.forge.base import (
     Forge,
     ForgeError,
     LanePR,
+    PullRequest,
+    PullRequestRef,
     RunningTicket,
     TicketState,
+    Tier,
+    ticket_of_branch,
 )
 from depot.hoststate import HostState
 from depot.lane import ConflictHandler, MergeLane
@@ -162,7 +169,7 @@ class Daemon:
         wake: Wake | None = None,
         steps: Sequence[PollStep] | None = None,
     ) -> None:
-        """Wire the daemon; `steps` defaults to `lane_step`, `release_step`, then `claim_step`."""
+        """Wire the daemon; `steps` defaults to the lane, release, bar and claim steps."""
         self._load_host = load_host
         self._forge = forge
         self._runner = runner
@@ -178,7 +185,7 @@ class Daemon:
         self._lane_busy: dict[str, Future[None]] = {}
         self.on_conflict: ConflictHandler = resolve_conflict  # Resolver (ticket #36)
         self.steps: list[PollStep] = (
-            [self.lane_step, self.release_step, self.claim_step]
+            [self.lane_step, self.release_step, self.bar_step, self.claim_step]
             if steps is None
             else list(steps)
         )
@@ -307,6 +314,71 @@ class Daemon:
                 log.info(
                     "%s#%s: its PR was closed unmerged; back in line", repo, number
                 )
+
+    # --- The Bar step ---
+
+    def bar_step(self, ctx: PollContext) -> None:
+        """Run the Bar on every Depot PR that has no Tier yet.
+
+        A PR opens unclassified and the run that opened it classifies it at once; this
+        finds the ones that run never reached (a crash, a Forge error), after a restart
+        too. An unclassified PR is never in the Merge lane, so it waits unmerged. A PR
+        whose run is still in flight is left to that run.
+        """
+        with self._lock:
+            held = set(self._inflight)
+        for repo in ctx.host.repos:
+            try:
+                waiting = ctx.forge.unclassified_prs(repo)
+            except ForgeError as error:
+                log.error("cannot list the unclassified PRs of %s: %s", repo, error)
+                continue
+            for pr in waiting:
+                ticket = ticket_of_branch(pr.branch)
+                if ticket is None or (repo, ticket) in held:
+                    continue
+                self._classify(ctx, pr, ticket)
+
+    def _classify(self, ctx: PollContext, pr: PullRequest, ticket: int) -> None:
+        key = (pr.repo, ticket)
+        with self._lock:
+            if key in self._inflight:
+                return
+        future = self._executor.submit(self._bar, ctx, pr, ticket)
+        with self._lock:
+            if not future.done():
+                self._inflight[key] = future
+        future.add_done_callback(lambda _f: self._finished(*key))
+
+    def _bar(self, ctx: PollContext, pr: PullRequest, ticket: int) -> None:
+        """The Bar on one PR, on a worker thread; a Forge error leaves it for next poll."""
+        ref = PullRequestRef(repo=pr.repo, number=pr.number)
+        try:
+            config = load_repo_config(ctx.forge, pr.repo)
+        except ConfigError as error:
+            reason = f"Auto-merge cannot be confirmed from depot.toml: {error}"
+            self._escalate_unclassifiable(ctx, ref, reason)
+            return
+        assessor = RunnerAssessor(ctx.forge, ctx.runner, ctx.host, ticket)
+        try:
+            decision = run_bar(ctx.forge, ref, ticket, config, assessor)
+        except ForgeError as error:
+            log.error("cannot run the Bar on %s#%s yet: %s", pr.repo, pr.number, error)
+            return
+        except Exception:
+            log.exception("the Bar crashed on %s#%s", pr.repo, pr.number)
+            return
+        log.info("%s#%s: classified %s", pr.repo, pr.number, decision.tier.value)
+
+    @staticmethod
+    def _escalate_unclassifiable(
+        ctx: PollContext, ref: PullRequestRef, reason: str
+    ) -> None:
+        """A PR the Bar can never judge goes to Jeff as T2: fail closed, loudly."""
+        try:
+            ctx.forge.set_tier(ref, Tier.T2, reason)
+        except ForgeError as error:
+            log.error("cannot escalate %s#%s: %s", ref.repo, ref.number, error)
 
     # --- The claim step ---
 

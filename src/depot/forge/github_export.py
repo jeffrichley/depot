@@ -33,7 +33,7 @@ from depot.forge.github_reverts import (
     REVERT_MARK,
     GitHubReverts,
     labels_of,
-    tier_of,
+    marked_tier,
 )
 
 WHY_MARK = "<!-- depot:why -->"
@@ -130,7 +130,7 @@ class GitHubExport:
         why = next((c["body"] for c in comments if WHY_MARK in c["body"]), "")
         decision = decode_decision(why)
         legacy = CLASSIFIED.search(why)
-        tier = tier_of(labels)
+        tier = marked_tier(labels)
         escalated_at = _labeled_at(events, LABEL_NEEDS_JEFF)
         merged_at = pull.get("merged_at")
         commits_after = (
@@ -152,7 +152,7 @@ class GitHubExport:
             merged_by=self._merged_by(repo, number) if merged_at else None,
             closed_unmerged=pull["state"] == "closed" and not merged_at,
             tier=tier,
-            tier_marked=any(f"depot:{t.value}" in labels for t in Tier),
+            tier_marked=tier is not None,
             decision=decision,
             classified_sha=(
                 decision.classified_sha

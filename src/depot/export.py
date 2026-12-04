@@ -118,7 +118,7 @@ class PullRequestRecord(_Record):
     merged_at: datetime | None
     merged_by: str | None
     closed_unmerged: bool
-    tier: Tier
+    tier: Tier | None  # None: not classified yet
     tier_marked: bool
     deciding_path: str | None
     playbook_sha: str | None

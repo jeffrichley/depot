@@ -73,14 +73,14 @@ Tier and how it was reached
 
 | Field | Meaning |
 | --- | --- |
-| `tier` | `t0`, `t1`, `t2`: the Tier label as Depot counts it. A PR with none counts as `t2` (fail closed) |
-| `tier_marked` | `false` when `tier` is that default, not a label |
+| `tier` | `t0`, `t1`, `t2`: the Tier label, or `null` while the Bar has not classified the PR (it cannot merge) |
+| `tier_marked` | `false` when `tier` is `null` |
 | `deciding_path` | The rule that settled the Tier: `pause`, `auto_merge_off`, `edited_ticket`, `no_files`, `protected_path`, `suppression`, `t0_rule`, `assessor`, `fail_closed`. With several rules stacked, the first that fired (in that order, up to `suppression`) |
 | `playbook_sha`, `model` | Only when the Assessor judged |
 | `image_tag` | The Sandbox image of the run |
 | `classified_sha` | The head the Tier holds for |
 
-The Tier can change after the decision (the lane sends a failing PR to T2). `tier` is current; `deciding_path`, `verdict` and the fields above describe the Bar's original decision.
+The Tier can change after the decision (the lane sends a failing PR to T2), but only upward: Depot never lowers one. `tier` is current; `deciding_path`, `verdict` and the fields above describe the Bar's original decision.
 
 Verdict (`null` unless the Assessor returned a usable verdict)
 

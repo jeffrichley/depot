@@ -82,6 +82,19 @@ def test_a_poll_claims_ready_tickets_and_each_reaches_a_pr(world: WatchWorld) ->
     }
 
 
+def test_three_first_claims_on_a_fresh_repo_all_succeed(world: WatchWorld) -> None:
+    """Parallel first claims race to create the running label: none is escalated."""
+    world.write_config(f'repos = ["{REPO}"]\nmax_concurrency = 3\n')
+    for number in (1, 2, 3):
+        world.add_ticket(number)
+
+    world.watch(runner=None)
+
+    assert {world.state(n) for n in (1, 2, 3)} == {TicketState.IN_REVIEW}
+    assert len(world.forge.pull_requests()) == 3
+    assert all(world.forge.escalation_reason(REPO, n) is None for n in (1, 2, 3))
+
+
 def test_a_poll_claims_no_more_than_max_concurrency_allows(world: WatchWorld) -> None:
     """With max_concurrency 2 and one Ticket already running, only one more is claimed."""
     world.forge.set_running(REPO, 1)
