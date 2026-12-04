@@ -1,4 +1,6 @@
 import os
+from collections.abc import Callable
+from datetime import UTC, datetime
 
 import pytest
 from typer.testing import CliRunner
@@ -16,3 +18,9 @@ os.environ["COLUMNS"] = "100"
 def cli() -> CliRunner:
     """The runner every CLI test drives `depot` through."""
     return CliRunner()
+
+
+@pytest.fixture
+def clock() -> Callable[[], datetime]:
+    """A frozen clock, injected wherever time matters."""
+    return lambda: datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
