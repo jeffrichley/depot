@@ -7,6 +7,7 @@ ten minutes remain on it.
 
 import hashlib
 import json
+import re
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -30,6 +31,7 @@ from depot.forge.base import (
     HeadMovedError,
     PullRequest,
     PullRequestRef,
+    RunningTicket,
     Scope,
     Ticket,
     TicketDetail,
@@ -148,6 +150,7 @@ def _ticket(node: dict[str, Any]) -> Ticket:
 # be told from a person's; a claim comment also carries CLAIM_MARK and its run id, and a
 # comment that ends an attempt carries END_MARK, so an old claim never blocks a retry.
 COMMENT_MARK = "<!-- depot -->"
+CLAIM_JSON = re.compile(r"```json\n(.*?)\n```", re.DOTALL)
 CLAIM_MARK = "<!-- depot:claim"
 END_MARK = "<!-- depot:end -->"
 LABEL_IN_REVIEW = "depot:in-review"
@@ -545,6 +548,55 @@ class GitHubForge:
             number,
             LABEL_NEEDS_JEFF,
             f"@{repo.partition('/')[0]} needs you:\n\n{reason}",
+        )
+
+    # --- The watch daemon (ticket #34) ---------------------------------------------
+
+    def running_tickets(self, repo: str) -> list[RunningTicket]:
+        """Open issues labelled running, each with its oldest live claim comment."""
+        found: list[RunningTicket] = []
+        page = 1
+        while True:
+            batch: list[dict[str, Any]] = self._call(
+                "GET",
+                repo,
+                f"/issues?state=open&labels={quote(RUNNING_LABEL, safe='')}"
+                f"&per_page={PAGE}&page={page}",
+                f"list the running Tickets on {repo}",
+            ).json()
+            for issue in batch:
+                if "pull_request" in issue:
+                    continue
+                claim = self._winning_claim(repo, int(issue["number"]))
+                if claim is not None:
+                    found.append(
+                        RunningTicket(
+                            repo=repo, number=int(issue["number"]), claim=claim
+                        )
+                    )
+            if len(batch) < PAGE:
+                return found
+            page += 1
+
+    def _winning_claim(self, repo: str, number: int) -> Claim | None:
+        for comment in self._live_claims(repo, number)[:1]:
+            matched = CLAIM_JSON.search(comment["body"])
+            if matched is None:
+                return None
+            try:
+                return Claim.model_validate_json(matched.group(1))
+            except ValueError:
+                return None
+        return None
+
+    def move_to_review(self, repo: str, number: int) -> None:
+        """Swap running for in-review and say the PR was already open."""
+        self._end_attempt(
+            repo,
+            number,
+            LABEL_IN_REVIEW,
+            "Depot restarted while this Ticket was running; its PR is already open, "
+            "so it is in review.",
         )
 
     # --- Run failure handling (ticket #28) -----------------------------------------

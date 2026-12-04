@@ -117,6 +117,16 @@ class Claim(BaseModel):
     last_comment_id: str | None = None
 
 
+class RunningTicket(BaseModel):
+    """A Ticket in `running` and the claim that holds it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    number: int
+    claim: Claim
+
+
 class PullRequest(BaseModel):
     """A pull request Depot opened for a Ticket."""
 
@@ -305,4 +315,18 @@ class Forge(Protocol):
 
     def image_broken_issue(self, host: str) -> str | None:
         """The URL of `host`'s open "image broken" issue, or None once it is closed."""
+        ...
+
+    # --- The watch daemon (ticket #34) ---
+
+    def running_tickets(self, repo: str) -> list[RunningTicket]:
+        """Every Ticket in `repo` that is running, each with its live claim.
+
+        A running Ticket whose claim cannot be read is left out: nothing can be said
+        about whose it is.
+        """
+        ...
+
+    def move_to_review(self, repo: str, number: int) -> None:
+        """End a Ticket's attempt as in review, because its PR is already open."""
         ...

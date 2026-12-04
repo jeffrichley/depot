@@ -8,6 +8,9 @@ keeps the series on `waystation/<run_id>` in the host clone and Depot pushes it.
 import asyncio
 import json
 import os
+import re
+import shutil
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -19,6 +22,7 @@ from waystation import (
     PreflightError,
     RunContext,
     SandboxBackend,
+    StageError,
     Timeouts,
 )
 from waystation.agents.protocol import AgentLine, AgentProvider
@@ -35,6 +39,7 @@ from depot.runner.base import (
     ImplementOutcome,
     ImplementReport,
     ImplementRequest,
+    Reaped,
     RunnerError,
     RunStarted,
     SetupFailedError,
@@ -46,6 +51,9 @@ STAGE_TIMEOUT = 600.0
 TEARDOWN_TIMEOUT = 120.0
 # `git status --porcelain` lines are two status letters and a space, then the path.
 PORCELAIN_PREFIX = 3
+# Run ids come out of claim comments on GitHub, so one is checked before it names a
+# container filter or a path glob.
+RUN_ID = re.compile(r"^[0-9a-f]{4,32}$")
 
 
 def state_root() -> Path:
@@ -182,6 +190,26 @@ class WaystationRunner:
             leftovers=tuple(leftovers),
             limit_message=limit_watch.message,
         )
+
+    def check_image(self, image_pin: str | None) -> None:
+        """Raise `RunnerError` when no image can be chosen."""
+        self._choose_image(image_pin)
+
+    def reap(self, run_id: str) -> Reaped:
+        """Remove `run_id`'s container and temp workspace, and no one else's."""
+        if not RUN_ID.fullmatch(run_id):
+            raise RunnerError(f"not a run id: {run_id!r}")
+        sandbox_image.prepare_docker_env()
+        try:
+            containers = asyncio.run(DockerSandbox.reap(run_id))
+        except StageError as error:
+            raise RunnerError(f"could not reap run {run_id}: {error}") from error
+        workspaces = 0
+        for path in Path(tempfile.gettempdir()).glob(f"waystation-{run_id}-*"):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+                workspaces += 1
+        return Reaped(containers=containers, workspaces=workspaces)
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
         """Push the run's preserved branch from the host clone, then drop it."""

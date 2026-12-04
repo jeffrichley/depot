@@ -17,6 +17,7 @@ from depot.forge.base import (
     HeadMovedError,
     PullRequest,
     PullRequestRef,
+    RunningTicket,
     Scope,
     Ticket,
     TicketDetail,
@@ -377,7 +378,17 @@ class FakeForge:
     def list_tickets(self, repo: str) -> list[Ticket]:
         """The Tickets added to `repo`."""
         self._require_installed(repo)
-        return list(self._tickets.get(repo, []))
+        return [
+            ticket.model_copy(update={"claimed": True})
+            if self._issue_state(repo, ticket.number)
+            not in (None, TicketState.UNCLAIMED)
+            else ticket
+            for ticket in self._tickets.get(repo, [])
+        ]
+
+    def _issue_state(self, repo: str, number: int) -> TicketState | None:
+        issue = self._issues.get((repo, number))
+        return issue.state if issue else None
 
     def count_running(self, repo: str) -> int:
         """The count set with `set_running`, plus Tickets claimed for a `depot run`."""
@@ -388,6 +399,27 @@ class FakeForge:
             if issue_repo == repo and issue.state is TicketState.RUNNING
         )
         return self._running.get(repo, 0) + claimed
+
+    # --- The watch daemon (ticket #34) ---
+
+    def set_claim(self, repo: str, number: int, claim: Claim) -> None:
+        """Record `claim` as the live claim on a running Ticket, as a past host left it."""
+        self._claims[(repo, number)] = claim
+
+    def running_tickets(self, repo: str) -> list[RunningTicket]:
+        """Running Tickets that have a claim on record."""
+        self._require_installed(repo)
+        return [
+            RunningTicket(repo=repo, number=number, claim=self._claims[(repo, number)])
+            for (issue_repo, number), issue in self._issues.items()
+            if issue_repo == repo
+            and issue.state is TicketState.RUNNING
+            and (repo, number) in self._claims
+        ]
+
+    def move_to_review(self, repo: str, number: int) -> None:
+        """End the attempt as in review."""
+        self._set_state(repo, number, TicketState.IN_REVIEW)
 
     # --- Run failure handling (ticket #28) ---
 

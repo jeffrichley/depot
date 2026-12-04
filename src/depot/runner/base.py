@@ -84,6 +84,14 @@ class ImplementReport:
     limit_message: str | None = None
 
 
+@dataclass(frozen=True)
+class Reaped:
+    """What `Runner.reap` removed for one run id."""
+
+    containers: int
+    workspaces: int
+
+
 class Runner(Protocol):
     """Runs agents in sandboxes and does plain git on the host clone."""
 
@@ -100,5 +108,20 @@ class Runner(Protocol):
 
         Raises:
             RunnerError: The push failed.
+        """
+        ...
+
+    def check_image(self, image_pin: str | None) -> None:
+        """Say the sandbox image a run would use is on this host.
+
+        Raises:
+            RunnerError: There is none; the message says how to build one.
+        """
+        ...
+
+    def reap(self, run_id: str) -> Reaped:
+        """Remove the sandbox container and temp workspace of exactly `run_id`.
+
+        Never touches another run's: the caller names only run ids from its own claims.
         """
         ...

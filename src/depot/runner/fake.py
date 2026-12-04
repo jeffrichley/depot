@@ -21,6 +21,7 @@ from depot.runner.base import (
     ImplementOutcome,
     ImplementReport,
     ImplementRequest,
+    Reaped,
     RunnerError,
     RunStarted,
     SetupFailedError,
@@ -52,6 +53,7 @@ class FakeRunner:
     image: Image = FAKE_IMAGE
     requests: list[ImplementRequest] = field(default_factory=list)
     pushes: list[Push] = field(default_factory=list)
+    reaped: list[str] = field(default_factory=list)
     _script: list[Callable[[str], ImplementReport]] = field(default_factory=list)
     _unavailable: str | None = None
     _runs: int = 0
@@ -186,6 +188,16 @@ class FakeRunner:
             self.script_success()
             build = self._script.pop(0)
         return build(run_id)
+
+    def check_image(self, image_pin: str | None) -> None:  # noqa: ARG002
+        """Fail as `implement` would when there is no image."""
+        if self._unavailable is not None:
+            raise RunnerError(self._unavailable)
+
+    def reap(self, run_id: str) -> Reaped:
+        """Record which run id was reaped."""
+        self.reaped.append(run_id)
+        return Reaped(containers=0, workspaces=0)
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
         """Record the push."""
