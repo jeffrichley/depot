@@ -14,6 +14,8 @@ just check   # the gate
 
 `depot export --since <ISO date> [--repo R]` prints per-PR history as JSON lines (one `kind` per record, each with a `schema_version`) for quality-loop: tier and deciding path, the Assessor's verdict enums, strikes, escalation outcome, plus Pause events, the Watch list and tier counts. `--since` is absolute (not `30d`); output is deterministic; exit 1 with no output when GitHub can't be read. Schema, nulls and the why-comment's `depot:decision` marker: `docs/export-schema.md`.
 
+Onboarding a repo: observe first. Put `auto_merge = false` in its `depot.toml` and create its `ready-for-agent` label (Depot claims only issues with it). Every PR then goes to Jeff as T2, with the Assessor's verdict recorded. `depot status` shows `agreed X of Y` per repo over its last 30 Depot PRs (the Assessor's T1 merged unchanged by Jeff, or its T2 that Jeff changed or closed); at about 10 agreements, set `auto_merge = true`. The code default stays `true`; `depot check` warns on a repo with it on and fewer than 10 agreements, and on one with no `ready-for-agent` label.
+
 `depot watch` can be woken by signed GitHub webhooks (`webhook_port` in the host config, `DEPOT_WEBHOOK_SECRET` in the environment); `docs/webhooks.md` has the Tailscale Funnel and App settings.
 
 `depot watch` runs the daemon; `depot upgrade` upgrades the package, rebuilds the sandbox image and restarts the daemon. Service definitions for systemd (WSL) and launchd (Mac), and the daily image refresh: `docs/running-as-a-service.md`.

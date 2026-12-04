@@ -75,7 +75,7 @@ Tier and how it was reached
 | --- | --- |
 | `tier` | `t0`, `t1`, `t2`: the Tier label, or `null` while the Bar has not classified the PR (it cannot merge) |
 | `tier_marked` | `false` when `tier` is `null` |
-| `deciding_path` | The rule that settled the Tier: `pause`, `auto_merge_off`, `edited_ticket`, `no_files`, `protected_path`, `suppression`, `t0_rule`, `assessor`, `fail_closed`. With several rules stacked, the first that fired (in that order, up to `suppression`) |
+| `deciding_path` | The rule that settled the Tier: `pause`, `auto_merge_off`, `edited_ticket`, `no_files`, `protected_path`, `suppression`, `t0_rule`, `assessor`, `fail_closed`. With several rules stacked, the first that fired (in that order, up to `suppression`). Under `auto_merge_off` alone, the Assessor still judged, so `verdict` is set while `tier` stays `t2` |
 | `playbook_sha`, `model` | Only when the Assessor judged |
 | `image_tag` | The Sandbox image of the run |
 | `classified_sha` | The head the Tier holds for |

@@ -231,7 +231,9 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
     """Apply the Bar's deterministic rules, then the Assessor for what is left.
 
     The Pause check comes first: while `paused` (the Pause issue's URL) is set, every
-    PR is T2 and says so, with no other rule or the Assessor consulted.
+    PR is T2 and says so, with no other rule or the Assessor consulted. With
+    `auto_merge = false` as the only rule fired, the PR is still T2 but the Assessor is
+    consulted, so its verdict is recorded (observe first).
     """
     files = tuple(classify_file(change, config) for change in diff.files)
     if paused is not None:
