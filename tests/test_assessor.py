@@ -240,10 +240,21 @@ def test_the_assessor_is_not_run_when_a_rule_already_decided(world: World) -> No
     assert world.runner.assess_requests == []
 
 
-def test_the_playbook_is_a_marked_placeholder_with_the_seven_rules() -> None:
-    """Until Jeff writes it (#31) the Playbook carries the seven rules as headings."""
+def test_the_playbook_carries_the_seven_rules_and_every_verdict_field() -> None:
+    """The Playbook names the seven test-gaming rules and defines each verdict field."""
     text = playbook_text()
 
-    assert "PLACEHOLDER FOR JEFF" in text
-    headings = [line for line in text.splitlines() if line.startswith("### ")]
-    assert len(headings) == 7
+    assert "TODO" not in text
+    rules = text.split("<test-gaming>")[1].split("</test-gaming>")[0]
+    assert len([x for x in rules.splitlines() if x.startswith("### ")]) == 7
+    for field in (
+        "ticket_match",
+        "scope_creep",
+        "test_integrity",
+        "test_adequacy",
+        "risk_flags",
+        "complexity",
+        "findings",
+        "escalate",
+    ):
+        assert f"### {field}" in text

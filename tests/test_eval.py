@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from depot.assessor import playbook_text
 from depot.check import Services
 from depot.cli import app
 from depot.evaluate import DEFAULT_CORPUS, load_corpus
@@ -159,7 +160,7 @@ def test_without_overrides_the_depot_playbook_and_pinned_model_are_used(
     evaluation.run()
 
     [request] = evaluation.runner.assess_requests
-    assert "PLACEHOLDER FOR JEFF" in request.prompt
+    assert playbook_text() in request.prompt
     assert request.model.startswith("claude-")
 
 
