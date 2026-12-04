@@ -156,9 +156,13 @@ def test_a_repo_that_cannot_be_checked_does_not_hide_the_others(
     world: WatchWorld,
 ) -> None:
     """A Forge error on one repo is logged and the next repo is still checked."""
-    strike(world, 50)
-    world.write_config(f'repos = ["jeffrichley/no-app", "{REPO}"]\n')
 
-    world.watch()
+    def app_uninstalled_and_struck() -> None:
+        strike(world, 50)
+        world.write_config(f'repos = ["jeffrichley/no-app", "{REPO}"]\n')
+
+    world.wake.actions.append(app_uninstalled_and_struck)
+
+    world.watch(polls=2)
 
     assert world.forge.pause_issue(REPO) is not None

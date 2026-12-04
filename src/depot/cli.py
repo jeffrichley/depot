@@ -336,6 +336,12 @@ def watch(
     except ConfigError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(INVALID_EXIT) from error
+    for repo in host.repos:  # a missing App is loud here, not a warning every poll
+        try:
+            services.forge.write_token(repo)
+        except ForgeError as error:  # AppNotInstalledError is one
+            typer.echo(f"refused: {repo}: {error}", err=True)
+            raise typer.Exit(1) from error
     try:
         lock = HostLock(services.lock_path or default_lock_path())
         with lock, contextlib.ExitStack() as stack:

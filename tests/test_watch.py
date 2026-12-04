@@ -170,6 +170,21 @@ def test_an_invalid_host_file_at_startup_exits_2(world: WatchWorld) -> None:
     assert code == 2
 
 
+def test_startup_refuses_a_repo_the_app_is_not_installed_on(
+    world: WatchWorld,
+) -> None:
+    """A Watch list naming a repo without the App fails at startup, naming the repo."""
+    stranger = "jeffrichley/stranger"
+    world.write_config(f'repos = ["{REPO}", "{stranger}"]\n')
+    world.add_ticket(1)
+
+    code, output = world.watch()
+
+    assert code == 1
+    assert stranger in output
+    assert world.state(1) is TicketState.UNCLAIMED
+
+
 def test_a_repo_without_depot_toml_is_skipped(world: WatchWorld) -> None:
     """No valid depot.toml on the default branch: nothing is claimed there."""
     bare = "jeffrichley/bare"
