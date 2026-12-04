@@ -29,6 +29,7 @@ from depot.forge.github import GitHubForge
 from proving import (
     CHECK_CONTEXT,
     GRACE_SECONDS,
+    POLL_SECONDS,
     WORKFLOW_PATH,
     Driver,
     FakeDriver,
@@ -36,6 +37,7 @@ from proving import (
     Outcome,
 )
 
+SETTLE_SECONDS = 60
 OBSERVATIONS = Path("contract-observations.txt")
 TAMPERED_WORKFLOW = f"""name: ci
 on: pull_request
@@ -45,8 +47,11 @@ jobs:
     steps:
       - run: exit 0
 """
-FORGE_FREE = pytest.mark.parametrize("driver", ["fake", "github"], indirect=True)
-GITHUB_ONLY = pytest.mark.parametrize("driver", ["github"], indirect=True)
+# A live case waits on the proving ground's real CI (and on cleanup that does too), so
+# its GitHub leg gets a long timeout; the fake leg keeps pytest-timeout's global limit.
+LIVE = pytest.param("github", marks=pytest.mark.timeout(1800))
+FORGE_FREE = pytest.mark.parametrize("driver", ["fake", LIVE], indirect=True)
+GITHUB_ONLY = pytest.mark.parametrize("driver", [LIVE], indirect=True)
 
 
 def github_driver(real_clock: Callable[[], datetime]) -> GitHubDriver:
@@ -89,6 +94,16 @@ def admin_token() -> str:
             "needs DEPOT_CONTRACT_ADMIN_TOKEN to edit the proving ground's ruleset"
         )
     return token
+
+
+def settled(driver: Driver, pr: PullRequestRef, sha: str) -> GateStatus:
+    """The Gate status once it stops being PENDING (or after a minute)."""
+    deadline = time.monotonic() + SETTLE_SECONDS
+    while True:
+        status = driver.forge.gate_status(pr, sha)
+        if status is not GateStatus.PENDING or time.monotonic() >= deadline:
+            return status
+        time.sleep(POLL_SECONDS)
 
 
 def merged(driver: Driver, pr: PullRequestRef) -> bool:
@@ -144,6 +159,7 @@ def test_a_skipped_required_job_is_recorded_and_never_passes_the_gate(
         json={"title": "contract [skip-job]"},
     )
     sha = driver.head(pr)
+    driver.wait(pr)  # GitHub refuses to arm a PR whose other checks are still running
 
     with driver.ruleset_required_checks(["skippable"], admin_token):
         driver.forge.arm_merge(pr, sha)
@@ -160,19 +176,26 @@ def test_a_skipped_required_job_is_recorded_and_never_passes_the_gate(
 
 @GITHUB_ONLY
 def test_a_spoofed_commit_status_is_blocked_when_the_source_app_is_pinned(
-    driver: GitHubDriver,
+    driver: GitHubDriver, admin_token: str, observe: Callable[[str], None]
 ) -> None:
-    """A success status with the required name, posted by the App, does not pass."""
+    """A success status with the required name, from another source, does not pass."""
     pr = driver.open_pr(Outcome.FAIL)
     sha = driver.head(pr)
     driver.wait(pr)
 
-    spoof = driver.api(
+    own = driver.api(
         "POST",
         f"/repos/{driver.repo}/statuses/{sha}",
         json={"state": "success", "context": CHECK_CONTEXT},
     )
-    assert spoof.is_success  # the token can post it; the pin is what blocks it
+    observe(f"the App's own token posting a commit status: {own.status_code}")
+    spoof = driver.api(
+        "POST",
+        f"/repos/{driver.repo}/statuses/{sha}",
+        token=admin_token,
+        json={"state": "success", "context": CHECK_CONTEXT},
+    )
+    assert spoof.is_success  # anyone with write can post it; the pin is what blocks it
     driver.forge.arm_merge(pr, sha)
     time.sleep(GRACE_SECONDS)
 
@@ -216,7 +239,9 @@ def test_a_pr_that_conflicts_with_its_base_is_behind_and_update_branch_conflicts
     driver.land_conflicting_change(pr)
     head = driver.head(pr)
 
-    assert driver.forge.gate_status(pr, head) is GateStatus.BEHIND
+    # GitHub takes seconds to work out the conflict: until then it is PENDING, never PASSING.
+    status = settled(driver, pr, head)
+    assert status is GateStatus.BEHIND
     with pytest.raises(BranchConflictError):
         driver.forge.update_branch(pr)
 
@@ -228,17 +253,36 @@ def test_a_pr_that_conflicts_with_its_base_is_behind_and_update_branch_conflicts
 def test_an_old_expected_head_oid_prevents_the_merge_after_a_push(
     driver: Driver,
 ) -> None:
-    """Armed at one SHA, then pushed over: the new head never merges on that arming."""
+    """Armed at one SHA, then pushed over: Depot sees the head moved and disarms it."""
     pr = driver.open_pr(Outcome.PASS)
     armed = driver.head(pr)
     driver.forge.arm_merge(pr, armed)
 
     driver.push(pr)
+    assert driver.forge.gate_status(pr, armed) is GateStatus.HEAD_MOVED
+    driver.forge.disarm_merge(pr)
     driver.wait(pr)
 
     assert not merged(driver, pr)
     with pytest.raises(HeadMovedError):
         driver.forge.arm_merge(pr, armed)
+
+
+@GITHUB_ONLY
+def test_a_push_after_arming_is_observed_without_disarming(
+    driver: GitHubDriver, observe: Callable[[str], None]
+) -> None:
+    """What GitHub does with an armed PR pushed over: `expectedHeadOid` only gates arming."""
+    pr = driver.open_pr(Outcome.PASS)
+    driver.forge.arm_merge(pr, driver.head(pr))
+
+    pushed = driver.push(pr)
+    driver.wait(pr)
+
+    observe(
+        f"armed at one head, then pushed: merged={merged(driver, pr)} "
+        f"(the new head {pushed[:7]} was never the armed one)"
+    )
 
 
 @FORGE_FREE

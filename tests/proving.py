@@ -41,6 +41,7 @@ WORKFLOW_PATH = ".github/workflows/ci.yml"
 GRACE_SECONDS = 45
 CI_TIMEOUT_SECONDS = 600
 POLL_SECONDS = 5
+HEAD_FOLLOWS_SECONDS = 30
 
 
 class Outcome(StrEnum):
@@ -144,8 +145,6 @@ class GitHubDriver:
         self.repo = repo
         self._client = httpx.Client(base_url="https://api.github.com", timeout=30)
         self._branches: dict[PullRequestRef, str] = {}
-        self._restore: list[tuple[str, str]] = []  # (path, text) to put back on base
-        self._remove: list[str] = []  # files a case added to base, to delete again
 
     def api(
         self,
@@ -253,11 +252,16 @@ class GitHubDriver:
     def push(self, pr: PullRequestRef, outcome: Outcome = Outcome.PASS) -> str:
         """Commit one more file to the pull request's branch."""
         branch = self.branch_of(pr)
+        before = self.head(pr)
         assert self.write_file(
             branch, f"contract/{uuid.uuid4().hex[:8]}.txt", "x"
         ).is_success
         if outcome is Outcome.FAIL:
             assert self.write_file(branch, "FAIL", "x").is_success
+        # The pull request follows its branch a moment later: wait for the new head.
+        deadline = time.monotonic() + HEAD_FOLLOWS_SECONDS
+        while self.head(pr) == before and time.monotonic() < deadline:
+            time.sleep(1)
         return self.head(pr)
 
     def wait(self, pr: PullRequestRef) -> None:
@@ -272,8 +276,6 @@ class GitHubDriver:
 
     def land_breaking_change(self, pr: PullRequestRef) -> None:
         """Delete `lib.txt` on the base through a green, armed pull request."""
-        lib = self._checked("GET", f"/repos/{self.repo}/contents/lib.txt")
-        self._restore.append(("lib.txt", base64.b64decode(lib["content"]).decode()))
         name = f"contract/{uuid.uuid4().hex[:8]}"
         self._branch_from_base(name)
         self.delete_file(name, "lib.txt")
@@ -292,7 +294,6 @@ class GitHubDriver:
         self.wait(rival)
         self.forge.arm_merge(rival, self.head(rival))
         self._wait_merged(rival)
-        self._remove.append(path)
 
     def _wait_merged(self, pr: PullRequestRef) -> None:
         deadline = time.monotonic() + CI_TIMEOUT_SECONDS
@@ -303,34 +304,62 @@ class GitHubDriver:
         raise AssertionError(f"{pr} never merged")
 
     def cleanup(self) -> None:
-        """Close what is open, drop the branches, put back what a case removed."""
-        for pr, branch in self._branches.items():
-            self.api(
-                "PATCH",
-                f"/repos/{self.repo}/pulls/{pr.number}",
-                json={"state": "closed"},
-            )
+        """Close what is open, drop the branches, and undo what merged onto the base.
+
+        A case may merge a PR on purpose (a landed breaking change) or find that GitHub
+        did (a red PR with no required check). Either way the base must come back as it
+        was, or every later PR inherits a red or tampered base.
+        """
+        staged = dict(self._branches)
+        merged: list[dict[str, Any]] = []
+        for pr, branch in staged.items():
+            pull = self._checked("GET", f"/repos/{self.repo}/pulls/{pr.number}")
+            if pull["merged"]:
+                merged.append(pull)
+            else:
+                self.api(
+                    "PATCH",
+                    f"/repos/{self.repo}/pulls/{pr.number}",
+                    json={"state": "closed"},
+                )
             self.api("DELETE", f"/repos/{self.repo}/git/refs/heads/{branch}")
+        for pull in sorted(merged, key=lambda p: p["merged_at"], reverse=True):
+            self._undo_merge(pull)
         self._branches.clear()
-        for path, text in self._restore:
-            name = f"contract/{uuid.uuid4().hex[:8]}"
-            self._branch_from_base(name)
-            self.write_file(name, path, text)
-            restorer = self.open_branch_pr(name, f"contract restore {name}")
-            self.wait(restorer)
-            self.forge.arm_merge(restorer, self.head(restorer))
-            self._wait_merged(restorer)
-        self._restore.clear()
-        for path in self._remove:
-            name = f"contract/{uuid.uuid4().hex[:8]}"
-            self._branch_from_base(name)
-            self.delete_file(name, path)
-            remover = self.open_branch_pr(name, f"contract remove {name}")
-            self.wait(remover)
-            self.forge.arm_merge(remover, self.head(remover))
-            self._wait_merged(remover)
-        self._remove.clear()
         self._client.close()
+
+    def _undo_merge(self, pull: dict[str, Any]) -> None:
+        """Land a green, armed PR that puts back every file `pull` changed on the base."""
+        files = self._checked(
+            "GET", f"/repos/{self.repo}/pulls/{pull['number']}/files?per_page=100"
+        )
+        before = pull["base"]["sha"]
+        name = f"contract/{uuid.uuid4().hex[:8]}"
+        self._branch_from_base(name)
+        changed = False
+        for item in files:
+            path = item["filename"]
+            if item["status"] == "added":
+                if self.api(
+                    "GET", f"/repos/{self.repo}/contents/{path}?ref={name}"
+                ).is_success:
+                    self.delete_file(name, path)
+                    changed = True
+            else:
+                old = self._checked(
+                    "GET", f"/repos/{self.repo}/contents/{path}?ref={before}"
+                )
+                text = base64.b64decode(old["content"]).decode()
+                assert self.write_file(name, path, text).is_success
+                changed = True
+        if not changed:
+            self.api("DELETE", f"/repos/{self.repo}/git/refs/heads/{name}")
+            return
+        restorer = self.open_branch_pr(name, f"contract restore {name}")
+        self.wait(restorer)
+        self.forge.arm_merge(restorer, self.head(restorer))
+        self._wait_merged(restorer)
+        self.api("DELETE", f"/repos/{self.repo}/git/refs/heads/{name}")
 
     @contextmanager
     def ruleset_required_checks(

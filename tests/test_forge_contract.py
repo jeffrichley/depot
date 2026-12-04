@@ -6,6 +6,7 @@ the PR gate runs the fake leg alone, so the fake cannot drift from the real adap
 """
 
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -21,6 +22,7 @@ from depot.forge.base import (
     PullRequest,
     PullRequestRef,
     RepoCounts,
+    RunningTicket,
     Scope,
     TicketState,
     Tier,
@@ -29,6 +31,30 @@ from depot.forge.fake import FakeForge
 from depot.forge.github import GitHubForge
 
 VALID_DEPOT_TOML = 'auto_merge = true\nsetup = "uv sync"\n'
+
+
+METHOD_NOT_ALLOWED = 405
+MERGE_WAIT_SECONDS = (
+    600.0  # the proving ground's CI must go green before a PR may merge
+)
+# A live case may wait on real CI; the fast gate keeps pytest-timeout's global limit.
+LIVE_TIMEOUT = pytest.mark.timeout(1800)
+LIST_LAG_SECONDS = 60.0
+LIST_POLL_SECONDS = 2.0
+
+
+def eventually[T](read: Callable[[], T], holds: Callable[[T], bool]) -> T:
+    """Read until `holds`, for GitHub's issue lists, which trail a label change by seconds.
+
+    Reading one issue is immediate; listing issues by label comes from a search index.
+    The fake lists at once, so it is read once.
+    """
+    deadline = time.monotonic() + LIST_LAG_SECONDS
+    while True:
+        value = read()
+        if holds(value) or time.monotonic() >= deadline:
+            return value
+        time.sleep(LIST_POLL_SECONDS)
 
 
 @dataclass
@@ -198,13 +224,24 @@ def github_merged_pr(
     )
     pull.raise_for_status()
     number = int(pull.json()["number"])
-    forge._request(  # noqa: SLF001 - test helper beside the adapter
-        "PUT",
-        f"/repos/{repo}/pulls/{number}/merge",
-        token,
-        json={"merge_method": "squash"},
-    ).raise_for_status()
+    _merge_when_allowed(forge, repo, number)
     return PullRequestRef(repo=repo, number=number)
+
+
+def _merge_when_allowed(forge: GitHubForge, repo: str, number: int) -> None:
+    """Squash-merge once the ruleset allows it: GitHub answers 405 until `check` passes."""
+    deadline = time.monotonic() + MERGE_WAIT_SECONDS
+    while True:
+        response = forge._request(  # noqa: SLF001 - test helper beside the adapter
+            "PUT",
+            f"/repos/{repo}/pulls/{number}/merge",
+            forge.write_token(repo).value,
+            json={"merge_method": "squash"},
+        )
+        if response.status_code != METHOD_NOT_ALLOWED or time.monotonic() >= deadline:
+            response.raise_for_status()
+            return
+        time.sleep(LIST_POLL_SECONDS)
 
 
 def github_revert(forge: GitHubForge, pr: PullRequestRef, kind: str) -> None:
@@ -264,7 +301,7 @@ def github_world(real_clock: Callable[[], datetime]) -> World:
     )
 
 
-@pytest.fixture(params=["fake", "github"])
+@pytest.fixture(params=["fake", pytest.param("github", marks=LIVE_TIMEOUT)])
 def world(
     request: pytest.FixtureRequest,
     clock: Callable[[], datetime],
@@ -391,7 +428,10 @@ def test_a_claim_makes_the_ticket_running_and_counted(world: World) -> None:
     world.forge.claim_ticket(world.repo, number, sample_claim())
 
     assert world.forge.get_ticket(world.repo, number).state is TicketState.RUNNING
-    assert world.forge.count_running(world.repo) == before + 1
+    count = eventually(
+        lambda: world.forge.count_running(world.repo), lambda n: n == before + 1
+    )
+    assert count == before + 1
 
 
 def test_a_second_claim_on_the_same_ticket_is_refused(world: World) -> None:
@@ -412,7 +452,10 @@ def test_escalating_a_ticket_ends_its_attempt(world: World) -> None:
     world.forge.escalate_ticket(world.repo, number, "the agent gave up")
 
     assert world.forge.get_ticket(world.repo, number).state is TicketState.NEEDS_JEFF
-    assert world.forge.count_running(world.repo) == before - 1
+    count = eventually(
+        lambda: world.forge.count_running(world.repo), lambda n: n == before - 1
+    )
+    assert count == before - 1
 
 
 def test_the_attempt_branch_carries_the_ticket_and_run_id(world: World) -> None:
@@ -596,12 +639,19 @@ def test_a_ticket_context_has_its_title_and_no_brief_until_one_is_commented(
 # --- The watch daemon (ticket #34) ---------------------------------------------------
 
 
+def running_by_number(world: World, number: int) -> dict[int, RunningTicket]:
+    return eventually(
+        lambda: {t.number: t for t in world.forge.running_tickets(world.repo)},
+        lambda listed: number in listed,
+    )
+
+
 def test_a_running_ticket_is_listed_with_the_claim_that_holds_it(world: World) -> None:
     """Running Tickets come back with the host and run id their claim recorded."""
     number = ticket_of(world)
     world.forge.claim_ticket(world.repo, number, sample_claim(run_id="abcd9999"))
 
-    running = {t.number: t for t in world.forge.running_tickets(world.repo)}
+    running = running_by_number(world, number)
 
     assert running[number].claim.run_id == "abcd9999"
     assert running[number].claim.host == sample_claim().host
@@ -613,7 +663,11 @@ def test_an_escalated_ticket_is_no_longer_listed_as_running(world: World) -> Non
     world.forge.claim_ticket(world.repo, number, sample_claim())
     world.forge.escalate_ticket(world.repo, number, "gave up")
 
-    assert number not in {t.number for t in world.forge.running_tickets(world.repo)}
+    running = eventually(
+        lambda: {t.number for t in world.forge.running_tickets(world.repo)},
+        lambda numbers: number not in numbers,
+    )
+    assert number not in running
 
 
 def test_moving_a_running_ticket_to_review_ends_its_attempt(world: World) -> None:
@@ -625,7 +679,10 @@ def test_moving_a_running_ticket_to_review_ends_its_attempt(world: World) -> Non
     world.forge.move_to_review(world.repo, number)
 
     assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
-    assert world.forge.count_running(world.repo) == before - 1
+    count = eventually(
+        lambda: world.forge.count_running(world.repo), lambda n: n == before - 1
+    )
+    assert count == before - 1
 
 
 # --- Revert counter (ticket #37) -------------------------------------------------------
@@ -771,7 +828,10 @@ def test_an_escalated_ticket_is_listed_as_an_escalation_with_its_action(
     world.forge.claim_ticket(world.repo, number, sample_claim())
     world.forge.escalate_ticket(world.repo, number, "the agent gave up")
 
-    found = {e.number: e for e in world.forge.escalations(world.repo)}
+    found = eventually(
+        lambda: {e.number: e for e in world.forge.escalations(world.repo)},
+        lambda listed: number in listed,
+    )
 
     assert found[number].kind.value == "ticket"
     assert found[number].url
@@ -783,7 +843,7 @@ def test_a_running_ticket_says_when_its_claim_was_made(world: World) -> None:
     number = ticket_of(world)
     world.forge.claim_ticket(world.repo, number, sample_claim())
 
-    running = {t.number: t for t in world.forge.running_tickets(world.repo)}
+    running = running_by_number(world, number)
 
     assert running[number].since is not None
 
@@ -812,10 +872,16 @@ def test_a_strike_opens_one_pause_that_closing_clears_for_good(
 
     url = world.forge.record_strike(world.repo, pr, "reverted")
 
-    assert world.forge.pause_issue(world.repo) == url
+    paused = eventually(
+        lambda: world.forge.pause_issue(world.repo), lambda found: found == url
+    )
+    assert paused == url
     assert pr not in world.forge.unrecorded_strikes(world.repo, since)
     world.close_issue(url)
-    assert world.forge.pause_issue(world.repo) is None
+    cleared = eventually(
+        lambda: world.forge.pause_issue(world.repo), lambda found: found is None
+    )
+    assert cleared is None
     assert pr not in world.forge.unrecorded_strikes(world.repo, since)
 
 
