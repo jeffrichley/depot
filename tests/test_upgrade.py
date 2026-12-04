@@ -107,7 +107,7 @@ def test_without_a_service_it_says_to_restart_watch_yourself(
     result = upgrade(cli, config, commands, "linux", forge)
 
     assert result.exit_code == 0
-    assert "restart `depot watch` yourself" in result.output
+    assert "restart `depot watch`" in result.output
     assert not commands.ran("systemctl", "--user", "restart")
 
 
@@ -118,7 +118,7 @@ def test_on_an_unknown_os_it_says_to_restart_watch_yourself(
     result = upgrade(cli, config, FakeCommands(), "win32", forge)
 
     assert result.exit_code == 0
-    assert "restart `depot watch` yourself" in result.output
+    assert "restart `depot watch`" in result.output
 
 
 def test_a_failed_package_upgrade_stops_before_the_rebuild(

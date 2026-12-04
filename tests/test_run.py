@@ -315,16 +315,14 @@ def test_a_run_with_zero_commits_escalates_with_the_summary_and_opens_no_pr(
     world: World,
 ) -> None:
     """Nothing shipped: the Ticket goes to Jeff with the agent's summary."""
-    world.runner.script_success(commits=0, summary="Already implemented upstream.")
+    world.runner.script_success(commits=0, summary="done upstream")
 
     code, _ = world.run()
 
     assert code == 1
     assert world.forge.pull_requests() == []
     assert world.state() is TicketState.NEEDS_JEFF
-    assert "Already implemented upstream." in (
-        world.forge.escalation_reason(REPO, 5) or ""
-    )
+    assert "done upstream" in (world.forge.escalation_reason(REPO, 5) or "")
     assert world.runner.pushes == []
 
 

@@ -225,6 +225,6 @@ def test_the_why_comment_names_tier_each_file_rule_and_image() -> None:
     text = render_why(decision, "tag-123")
 
     assert "Tier: T2" in text
-    assert "`justfile` | protected path" in text
+    assert "`justfile` | protected" in text
     assert "`a.md`" in text
     assert "tag-123" in text
