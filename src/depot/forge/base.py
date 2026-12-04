@@ -219,6 +219,18 @@ class Ticket(BaseModel):
     unblocks: int = 0
 
 
+class TicketContext(BaseModel):
+    """What the Assessor may read about a Ticket: never the PR, only the work asked for."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    body: str
+    brief: str | None = None  # the newest `## Agent Brief` comment
+    parent_title: str | None = None
+    parent_body: str | None = None
+
+
 class Forge(Protocol):
     """Everything Depot asks of a code forge."""
 
@@ -344,6 +356,16 @@ class Forge(Protocol):
         Postconditions: `pr` carries exactly one Tier label; the why-comment is
         edited in place, never duplicated; T2 is escalated (needs-jeff, owner
         @-mentioned) and T0/T1 are not; T0/T1 wait for the Merge lane.
+        """
+        ...
+
+    # --- Assessor (ticket #30) ---
+
+    def read_ticket_context(self, repo: str, number: int) -> TicketContext:
+        """The Ticket, its newest Agent Brief and its parent, for the Assessor.
+
+        Raises:
+            ForgeError: There is no such issue, or it could not be read.
         """
         ...
 

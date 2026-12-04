@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from waystation import NoSandbox, RunFailed, RunSucceeded
+from waystation import ClaudeCode, NoSandbox, RunFailed, RunSucceeded
 from waystation.results import HookRaised
 from waystation.testing import ScriptedAgent, ScriptedCommit
 
@@ -21,6 +21,7 @@ from conftest import FakeDocker
 from depot.forge.base import Token
 from depot.image import Image
 from depot.runner.base import (
+    AssessRequest,
     ImageBrokenError,
     ImplementRequest,
     RunnerError,
@@ -30,6 +31,7 @@ from depot.runner.base import (
 from depot.runner.fake import FAKE_IMAGE
 from depot.runner.waystation import (
     WaystationRunner,
+    assessor_agent,
     check_init_line,
     leftover_paths,
 )
@@ -77,6 +79,7 @@ def make_runner(tmp_path: Path, agent: ScriptedAgent) -> WaystationRunner:
         agent=agent,
         sandbox=lambda _image, _token: NoSandbox(env=IDENTITY),
         choose_image=lambda _pin: FAKE_IMAGE,
+        assessor=lambda _model: agent,
     )
 
 
@@ -342,6 +345,84 @@ def test_an_agent_quoting_the_limit_message_is_not_a_limit_hit(
     report = runner.implement(request(remote, []))
 
     assert report.limit_message is None
+
+
+VERDICT = {
+    "ticket_match": "full",
+    "scope_creep": "none",
+    "test_integrity": "clean",
+    "test_adequacy": "adequate",
+    "risk_flags": [],
+    "complexity": "low",
+    "findings": [],
+    "escalate": False,
+    "head_sha": "",
+    "summary": "fine",
+}
+
+
+def assess_request(remote: Path, head_sha: str) -> AssessRequest:
+    base = request(remote, [])
+    return AssessRequest(
+        repo="o/r",
+        pr_number=7,
+        head_sha=head_sha,
+        prompt="judge",
+        model="claude-opus-5-5",
+        sandbox_token=base.sandbox_token,
+        fetch_url=base.fetch_url,
+        image_pin=None,
+        agent_wall=60,
+        agent_silence=60,
+    )
+
+
+def test_the_assessor_runs_on_the_prs_head_and_reports_its_verdict_and_model(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The PR head is fetched, the agent runs on it, and the init line's model comes back."""
+    head = git(remote, "rev-parse", "HEAD")
+    git(remote, "update-ref", "refs/pull/7/head", head)
+    init = {**GOOD_INIT, "model": "claude-opus-5-5-20260101"}
+    agent = ScriptedAgent(
+        lines=[json.dumps(init)], outcome={**VERDICT, "head_sha": head}
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.assess(assess_request(remote, head))
+
+    result = report.result
+    assert isinstance(result, RunSucceeded)
+    assert result.outcome.head_sha == head
+    assert result.series is not None
+    assert result.series.commits == 0
+    assert report.model == "claude-opus-5-5-20260101"
+
+
+def test_a_pr_head_that_is_not_the_classified_sha_is_a_runner_error(
+    tmp_path: Path, remote: Path
+) -> None:
+    """If the PR moved since it was classified, nothing runs."""
+    head = git(remote, "rev-parse", "HEAD")
+    git(remote, "update-ref", "refs/pull/7/head", head)
+    runner = make_runner(tmp_path, ScriptedAgent(outcome=VERDICT))
+
+    with pytest.raises(RunnerError):
+        runner.assess(assess_request(remote, "0" * 40))
+
+
+def test_the_assessor_agent_is_read_only_and_never_bypasses_permissions() -> None:
+    """Only read tools exist, edits and the web are removed, and dontAsk denies the rest."""
+    agent = assessor_agent("claude-opus-5-5")
+    assert isinstance(agent, ClaudeCode)
+
+    argv = list(agent.command("p", {"type": "object"}).argv)
+
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob,Bash"
+    denied = argv[argv.index("--disallowedTools") + 1 :]
+    assert {"Edit", "Write", "NotebookEdit", "WebFetch"} <= set(denied)
+    assert "bypassPermissions" not in argv
 
 
 # --- reap (ticket #34) ---------------------------------------------------------------

@@ -35,6 +35,8 @@ from depot.runner import hostgit
 from depot.runner.base import (
     REQUIRED_PLUGIN,
     REQUIRED_SKILL,
+    AssessReport,
+    AssessRequest,
     ImageBrokenError,
     ImplementOutcome,
     ImplementReport,
@@ -44,6 +46,7 @@ from depot.runner.base import (
     RunStarted,
     SetupFailedError,
 )
+from depot.verdict import Verdict
 
 # Bounds so a hung docker or git cannot hold a slot forever; the agent's come from host
 # config.
@@ -84,6 +87,22 @@ def check_init_line(raw: str) -> str | None:
     return None
 
 
+def init_model(raw: str) -> str | None:
+    """The model an init line says is running, or None for any other line."""
+    try:
+        line = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if (
+        isinstance(line, dict)
+        and line.get("type") == "system"
+        and line.get("subtype") == "init"
+        and isinstance(line.get("model"), str)
+    ):
+        return str(line["model"])
+    return None
+
+
 def leftover_paths(porcelain: str) -> tuple[str, ...]:
     """The paths in `git status --porcelain` output."""
     return tuple(
@@ -91,6 +110,36 @@ def leftover_paths(porcelain: str) -> tuple[str, ...]:
         for line in porcelain.splitlines()
         if len(line) > PORCELAIN_PREFIX
     )
+
+
+# Read-only by Claude Code's own rules, on top of the container and the read token: only
+# the read tools exist, `dontAsk` denies whatever is not pre-approved, and the editing
+# and web tools are removed. Bash is limited to read-only git and listing commands.
+ASSESSOR_ARGS = (
+    "--tools",
+    "Read,Grep,Glob,Bash",
+    "--allowedTools",
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(git diff *)",
+    "Bash(git log *)",
+    "Bash(git show *)",
+    "Bash(git status *)",
+    "Bash(cat *)",
+    "Bash(ls *)",
+    "--disallowedTools",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+)
+
+
+def assessor_agent(model: str) -> AgentProvider:
+    """The read-only Claude Code the Assessor runs as."""
+    return ClaudeCode(model=model, permission_mode="dontAsk", args=ASSESSOR_ARGS)
 
 
 def _default_sandbox(image: Image, token: Token) -> SandboxBackend:
@@ -118,12 +167,14 @@ class WaystationRunner:
         agent: AgentProvider | None = None,
         sandbox: Callable[[Image, Token], SandboxBackend] = _default_sandbox,
         choose_image: Callable[[str | None], Image] = _default_image,
+        assessor: Callable[[str], AgentProvider] = assessor_agent,
     ) -> None:
         """Wire the clone root, the agent provider, the sandbox and image choice."""
         self._root = root or state_root()
         self._agent = agent or ClaudeCode()
         self._sandbox = sandbox
         self._choose_image = choose_image
+        self._assessor = assessor
 
     def implement(self, request: ImplementRequest) -> ImplementReport:
         """Fetch the base, run the agent in a sandbox, and report the result."""
@@ -190,6 +241,41 @@ class WaystationRunner:
             leftovers=tuple(leftovers),
             limit_message=limit_watch.message,
         )
+
+    def assess(self, request: AssessRequest) -> AssessReport:
+        """Run the read-only Assessor in a fresh sandbox on a checkout of the PR head."""
+        image = self._choose_image(request.image_pin)
+        clone = hostgit.ensure_clone(self._root, request.repo)
+        hostgit.fetch_pull_head(
+            clone, request.fetch_url, request.pr_number, request.head_sha
+        )
+        models: list[str] = []
+
+        def see_model(_ctx: RunContext, line: AgentLine) -> None:
+            if (model := init_model(line.raw)) is not None:
+                models.append(model)
+
+        flow = Flow(
+            clone,
+            agent=self._assessor(request.model),
+            sandbox=self._sandbox(image, request.sandbox_token),
+            base=request.head_sha,
+            salvage=False,
+            timeouts=Timeouts(
+                workspace=STAGE_TIMEOUT,
+                sandbox=STAGE_TIMEOUT,
+                agent_silence=request.agent_silence,
+                agent_wall=request.agent_wall,
+                collect=STAGE_TIMEOUT,
+                teardown=TEARDOWN_TIMEOUT,
+            ),
+        )
+        spec = flow.run(request.prompt, outcome=Verdict).on_agent_output(see_model)
+        try:
+            result = asyncio.run(spec.perform())
+        except PreflightError as error:
+            raise RunnerError(f"preflight failed: {error}") from error
+        return AssessReport(result=result, model=models[0] if models else None)
 
     def check_image(self, image_pin: str | None) -> None:
         """Raise `RunnerError` when no image can be chosen."""
