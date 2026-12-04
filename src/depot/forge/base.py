@@ -30,6 +30,14 @@ class AppNotInstalledError(ForgeError):
         self.repo = repo
 
 
+class HeadMovedError(ForgeError):
+    """The pull request's head is not the commit the caller meant."""
+
+
+class BranchConflictError(ForgeError):
+    """Updating a pull request's branch from its base hit a merge conflict."""
+
+
 class Scope(StrEnum):
     """What a git credential may do: `READ` is the sandbox's, `WRITE` the host's."""
 
@@ -61,6 +69,26 @@ class GateReport(BaseModel):
         return not self.problems
 
 
+class PullRequestRef(BaseModel):
+    """One pull request: the repo (`owner/name`) and its number."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    number: int
+
+
+class GateStatus(StrEnum):
+    """Where a pull request stands against the Gate, at one head commit."""
+
+    PASSING = "passing"  # every required check green on that head, base fresh
+    PENDING = "pending"  # a required check has not finished
+    FAILING = "failing"  # a required check did not pass
+    BEHIND = "behind"  # the base moved on; strict checks refuse a merge
+    HEAD_MOVED = "head_moved"  # the head is no longer the commit asked about
+    MERGED = "merged"
+
+
 class Forge(Protocol):
     """Everything Depot asks of a code forge."""
 
@@ -90,4 +118,35 @@ class Forge(Protocol):
 
     def remote_url(self, repo: str, scope: Scope) -> str:
         """A git remote URL carrying a credential of `scope`, for plain git."""
+        ...
+
+    # --- Gate soundness (ticket #25) ---
+
+    def gate_status(self, pr: PullRequestRef, sha: str) -> GateStatus:
+        """Where `pr` stands against the Gate with `sha` as its head.
+
+        Only a green check run on exactly `sha`, from each required check's pinned
+        app, with a fresh base, is PASSING. A skipped or neutral required check is
+        FAILING here even though GitHub would count it as passing.
+        """
+        ...
+
+    def update_branch(self, pr: PullRequestRef) -> str:
+        """Merge the base into `pr`'s branch and return its new head SHA.
+
+        Raises:
+            BranchConflictError: the merge conflicts.
+            HeadMovedError: the head moved while the update was being made.
+        """
+        ...
+
+    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Arm auto-merge so `pr` merges only if its head is exactly `sha`.
+
+        Postcondition: no other commit is ever merged by this arming; if the head is
+        not `sha` the verb fails instead.
+
+        Raises:
+            HeadMovedError: the head is not `sha`.
+        """
         ...

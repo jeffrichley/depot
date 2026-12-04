@@ -5,6 +5,7 @@ It owns every GitHub encoding. The sandbox token is cut to `issues: read` and
 ten minutes remain on it.
 """
 
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -16,8 +17,12 @@ from depot.config import Credentials
 from depot.forge.base import (
     TOKEN_MIN_REMAINING_SECONDS,
     AppNotInstalledError,
+    BranchConflictError,
     ForgeError,
     GateReport,
+    GateStatus,
+    HeadMovedError,
+    PullRequestRef,
     Scope,
     Token,
 )
@@ -28,6 +33,18 @@ SANDBOX_PERMISSIONS = {"issues": "read", "contents": "read"}
 # Clock skew allowance on the App JWT's `iat`, and its lifetime (GitHub's cap is 10 min).
 JWT_BACKDATE_SECONDS = 60
 JWT_LIFETIME_SECONDS = 540
+# `update_branch` is asynchronous on GitHub: poll for the new head this many times.
+UPDATE_POLLS = 30
+UPDATE_POLL_SECONDS = 2.0
+SUCCESS = "success"
+
+ARM_MUTATION = """
+mutation($id: ID!, $sha: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {
+    pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $sha
+  }) { pullRequest { number } }
+}
+"""
 
 
 class GitHubForge:
@@ -38,10 +55,12 @@ class GitHubForge:
         credentials: Credentials,
         clock: Callable[[], datetime],
         client: httpx.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """Wire the App identity, the injected clock and (for tests) a client."""
         self._credentials = credentials
         self._clock = clock
+        self._sleep = sleep
         self._client = client or httpx.Client(base_url=API_URL, timeout=30)
         self._write_tokens: dict[str, Token] = {}
 
@@ -163,6 +182,11 @@ class GitHubForge:
             required = params.get("required_status_checks", [])
             if not required:
                 problems.append("the required status checks rule lists no checks")
+            if len(required) > 1:
+                problems.append(
+                    "the Gate wants one always-running aggregate required check, "
+                    f"not {len(required)}"
+                )
             problems.extend(
                 f"required check {check['context']!r} does not pin its source app"
                 for check in required
@@ -184,6 +208,137 @@ class GitHubForge:
             self.write_token(repo) if scope is Scope.WRITE else self.sandbox_token(repo)
         )
         return f"https://x-access-token:{token.value}@github.com/{repo}.git"
+
+    # --- Gate soundness (ticket #25) ---------------------------------------------
+
+    def _pull(self, pr: PullRequestRef, token: str) -> dict[str, Any]:
+        response = self._request("GET", f"/repos/{pr.repo}/pulls/{pr.number}", token)
+        _ok(response, f"read {pr.repo}#{pr.number}")
+        pull: dict[str, Any] = response.json()
+        return pull
+
+    def _required_checks(
+        self, pr: PullRequestRef, base: str, token: str
+    ) -> list[dict[str, Any]]:
+        response = self._request(
+            "GET", f"/repos/{pr.repo}/rules/branches/{base}", token
+        )
+        _ok(response, f"read the rules on {pr.repo}@{base}")
+        return [
+            check
+            for rule in response.json()
+            if rule["type"] == "required_status_checks"
+            for check in rule.get("parameters", {}).get("required_status_checks", [])
+        ]
+
+    def gate_status(self, pr: PullRequestRef, sha: str) -> GateStatus:
+        """Judge `pr` at `sha` from the pull, the required checks and their runs."""
+        token = self.write_token(pr.repo).value
+        pull = self._pull(pr, token)
+        if pull["merged"]:
+            return GateStatus.MERGED
+        if pull["head"]["sha"] != sha:
+            return GateStatus.HEAD_MOVED
+        if pull["mergeable_state"] == "behind":
+            return GateStatus.BEHIND
+        required = self._required_checks(pr, pull["base"]["ref"], token)
+        if not required:
+            raise ForgeError(f"{pr.repo} has no required checks: the Gate is open")
+        response = self._request(
+            "GET",
+            f"/repos/{pr.repo}/commits/{sha}/check-runs?filter=latest&per_page=100",
+            token,
+        )
+        _ok(response, f"read the check runs of {sha} on {pr.repo}")
+        runs: list[dict[str, Any]] = response.json()["check_runs"]
+        results = [_check_result(check, runs) for check in required]
+        if False in results:
+            return GateStatus.FAILING
+        if None in results:
+            return GateStatus.PENDING
+        return GateStatus.PASSING
+
+    def update_branch(self, pr: PullRequestRef) -> str:
+        """Ask GitHub to merge the base in, then wait for the new head to appear."""
+        token = self.write_token(pr.repo).value
+        old = self._pull(pr, token)["head"]["sha"]
+        response = self._request(
+            "PUT",
+            f"/repos/{pr.repo}/pulls/{pr.number}/update-branch",
+            token,
+            json={"expected_head_sha": old},
+        )
+        if response.status_code == httpx.codes.UNPROCESSABLE_ENTITY:
+            message = response.json().get("message", "")
+            if "conflict" in message.lower():
+                raise BranchConflictError(f"{pr.repo}#{pr.number}: {message}")
+            raise HeadMovedError(f"{pr.repo}#{pr.number}: {message}")
+        _ok(response, f"update the branch of {pr.repo}#{pr.number}")
+        for _ in range(UPDATE_POLLS):
+            head: str = self._pull(pr, token)["head"]["sha"]
+            if head != old:
+                return head
+            self._sleep(UPDATE_POLL_SECONDS)
+        raise ForgeError(f"{pr.repo}#{pr.number} head did not change after the update")
+
+    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Arm auto-merge with `expectedHeadOid`; merge `sha` directly if already clean."""
+        token = self.write_token(pr.repo).value
+        pull = self._pull(pr, token)
+        if pull["head"]["sha"] != sha:
+            raise HeadMovedError(f"{pr.repo}#{pr.number} head is not {sha}")
+        response = self._request(
+            "POST",
+            "/graphql",
+            token,
+            json={
+                "query": ARM_MUTATION,
+                "variables": {"id": pull["node_id"], "sha": sha},
+            },
+        )
+        _ok(response, f"arm auto-merge on {pr.repo}#{pr.number}")
+        errors = response.json().get("errors")
+        if not errors:
+            return
+        message = "; ".join(e["message"] for e in errors)
+        if "clean status" in message.lower():
+            # Nothing blocks the PR, so there is nothing to wait for: merge now, still
+            # pinned to `sha` (409 means the head moved).
+            self._merge_now(pr, sha, token)
+            return
+        if self._pull(pr, token)["head"]["sha"] != sha:
+            raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
+        raise ForgeError(f"GitHub refused to arm {pr.repo}#{pr.number}: {message}")
+
+    def _merge_now(self, pr: PullRequestRef, sha: str, token: str) -> None:
+        response = self._request(
+            "PUT",
+            f"/repos/{pr.repo}/pulls/{pr.number}/merge",
+            token,
+            json={"sha": sha, "merge_method": "squash"},
+        )
+        if response.status_code == httpx.codes.CONFLICT:
+            raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
+        _ok(response, f"merge {pr.repo}#{pr.number}")
+
+
+def _check_result(check: dict[str, Any], runs: list[dict[str, Any]]) -> bool | None:
+    """True if the required check passed, False if it did not, None if unfinished.
+
+    A run counts only if it carries the check's name and, when the rule pins a source
+    app, comes from that app. Only `success` passes: GitHub also accepts `skipped` and
+    `neutral`, which the Gate does not.
+    """
+    pinned = check.get("integration_id")
+    mine = [
+        run
+        for run in runs
+        if run["name"] == check["context"]
+        and (pinned is None or run["app"]["id"] == pinned)
+    ]
+    if not mine or any(run["status"] != "completed" for run in mine):
+        return None
+    return all(run["conclusion"] == SUCCESS for run in mine)
 
 
 def _ok(response: httpx.Response, action: str) -> None:

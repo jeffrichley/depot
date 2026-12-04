@@ -1,9 +1,19 @@
 """`FakeForge`: the Forge held as domain facts in memory, for every core test."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from depot.forge.base import AppNotInstalledError, GateReport, Scope, Token
+from depot.forge.base import (
+    AppNotInstalledError,
+    BranchConflictError,
+    GateReport,
+    GateStatus,
+    HeadMovedError,
+    PullRequestRef,
+    Scope,
+    Token,
+)
 
 WRITE_PERMISSIONS = {
     "contents": "write",
@@ -15,6 +25,19 @@ WRITE_PERMISSIONS = {
 SANDBOX_PERMISSIONS = {"issues": "read", "contents": "read"}
 
 
+@dataclass
+class _PullRequest:
+    """One fake pull request: its head, its CI result, and what is armed."""
+
+    head: str
+    conflicts: bool
+    ci: bool | None = None  # None: the required check has not finished on this head
+    behind: bool = False
+    armed_sha: str | None = None
+    merged: bool = False
+    updates: int = 0
+
+
 class FakeForge:
     """In-memory Forge. Facts are set with `add_repo`; a repo not added has no App."""
 
@@ -24,6 +47,7 @@ class FakeForge:
         self._depot_tomls: dict[str, str | None] = {}
         self._gate_problems: dict[str, tuple[str, ...]] = {}
         self._minted = 0
+        self._pulls: dict[PullRequestRef, _PullRequest] = {}
 
     def add_repo(
         self,
@@ -73,3 +97,77 @@ class FakeForge:
             self.write_token(repo) if scope is Scope.WRITE else self.sandbox_token(repo)
         )
         return f"https://x-access-token:{token.value}@fake.example/{repo}.git"
+
+    # --- Gate soundness (ticket #25) ---
+
+    def add_pr(self, pr: PullRequestRef, head: str, conflicts: bool = False) -> None:
+        """Open `pr` at `head`, its required check not yet finished."""
+        self._require_installed(pr.repo)
+        self._pulls[pr] = _PullRequest(head=head, conflicts=conflicts)
+
+    def head_sha(self, pr: PullRequestRef) -> str:
+        """The current head of `pr`."""
+        return self._pulls[pr].head
+
+    def run_ci(self, pr: PullRequestRef, passed: bool) -> None:
+        """Finish the required check on `pr`'s head; it merges if armed and sound."""
+        self._pulls[pr].ci = passed
+        self._settle(pr)
+
+    def push(self, pr: PullRequestRef, head: str) -> None:
+        """Push a new head; the required check starts over. Arming stays as it was."""
+        pull = self._pulls[pr]
+        pull.head = head
+        pull.ci = None
+
+    def advance_base(self, repo: str) -> None:
+        """The base branch of `repo` moves on: every open pull request is behind."""
+        for ref, pull in self._pulls.items():
+            if ref.repo == repo and not pull.merged:
+                pull.behind = True
+
+    def _settle(self, pr: PullRequestRef) -> None:
+        # Strict checks plus an armed SHA: merge only that exact, green, fresh head.
+        pull = self._pulls[pr]
+        if (
+            pull.armed_sha == pull.head
+            and pull.ci is True
+            and not pull.behind
+            and not pull.merged
+        ):
+            pull.merged = True
+
+    def gate_status(self, pr: PullRequestRef, sha: str) -> GateStatus:
+        """Merged, then head-moved, then behind, then the check's own result."""
+        pull = self._pulls[pr]
+        if pull.merged:
+            return GateStatus.MERGED
+        if pull.head != sha:
+            return GateStatus.HEAD_MOVED
+        if pull.behind:
+            return GateStatus.BEHIND
+        if pull.ci is None:
+            return GateStatus.PENDING
+        return GateStatus.PASSING if pull.ci else GateStatus.FAILING
+
+    def update_branch(self, pr: PullRequestRef) -> str:
+        """Merge the base in: a new head, no longer behind, the check starts over."""
+        pull = self._pulls[pr]
+        if pull.conflicts:
+            raise BranchConflictError(f"{pr.repo}#{pr.number} conflicts with its base")
+        if pull.behind:
+            pull.updates += 1
+            pull.head = f"{pull.head}+update{pull.updates}"
+            pull.behind = False
+            pull.ci = None
+        return pull.head
+
+    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Arm `sha` only; any other head fails, and a later push never inherits it."""
+        pull = self._pulls[pr]
+        if pull.head != sha:
+            raise HeadMovedError(
+                f"{pr.repo}#{pr.number} head is {pull.head}, not {sha}"
+            )
+        pull.armed_sha = sha
+        self._settle(pr)
