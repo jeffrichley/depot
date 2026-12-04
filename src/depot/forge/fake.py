@@ -94,6 +94,7 @@ class FakeForge:
         self._clock = clock
         self._depot_tomls: dict[str, str | None] = {}
         self._gate_problems: dict[str, tuple[str, ...]] = {}
+        self._open_gates: set[str] = set()
         self._minted = 0
         # Dispatch (ticket #27)
         self._issues: dict[tuple[str, int], TicketDetail] = {}
@@ -514,6 +515,13 @@ class FakeForge:
         """The current head of `pr`."""
         return self._pulls[pr].head
 
+    def require_no_check(self, repo: str, *, open_gate: bool) -> None:
+        """Make `repo` carry no required check (or put it back): its Gate is open."""
+        if open_gate:
+            self._open_gates.add(repo)
+        else:
+            self._open_gates.discard(repo)
+
     def run_ci(self, pr: PullRequestRef, passed: bool) -> None:
         """Finish the required check on `pr`'s head."""
         self._pulls[pr].ci = passed
@@ -537,6 +545,8 @@ class FakeForge:
             return GateStatus.MERGED
         if pull.head != sha:
             return GateStatus.HEAD_MOVED
+        if pr.repo in self._open_gates:
+            raise ForgeError(f"{pr.repo} has no required checks: the Gate is open")
         if pull.behind:
             return GateStatus.BEHIND
         if pull.ci is None:

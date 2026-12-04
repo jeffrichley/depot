@@ -17,6 +17,11 @@ What `jeffrichley/depot-proving-ground` must carry for the live driver (ticket #
 - For the cases that change the ruleset (no required check, skipped job, renamed
   check) an admin token in `DEPOT_CONTRACT_ADMIN_TOKEN`, used only to set up and
   restore the ruleset, never to merge.
+- `just contract` also points three cases at other repos, each overridable from the
+  environment: `DEPOT_CONTRACT_UNINSTALLED_REPO` (default `jeffrichley/handbook`, the
+  App not installed), `DEPOT_CONTRACT_NO_TOML_REPO` and `DEPOT_CONTRACT_BAD_GATE_REPO`
+  (both default `jeffrichley/depot-proving-ground-bare`: no `depot.toml`, and an
+  unsound Gate).
 """
 
 import base64
@@ -24,7 +29,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -81,6 +86,12 @@ class Driver(Protocol):
         """Merge to the base a change to the file `pr` adds, so `pr` now conflicts."""
         ...
 
+    def no_required_check(
+        self, admin_token: str | None
+    ) -> AbstractContextManager[None]:
+        """For the block, the base requires no check at all (restored on exit)."""
+        ...
+
     def cleanup(self) -> None:
         """Undo everything the case left on the repo."""
         ...
@@ -131,6 +142,15 @@ class FakeDriver:
         """The base moves on and `pr` no longer merges into it."""
         self.forge.advance_base(self.repo)
         self.forge.script_conflict(pr)
+
+    @contextmanager
+    def no_required_check(self, admin_token: str | None) -> Iterator[None]:
+        """The fake repo's Gate is open for the block; no token is needed."""
+        self.forge.require_no_check(self.repo, open_gate=True)
+        try:
+            yield
+        finally:
+            self.forge.require_no_check(self.repo, open_gate=False)
 
     def cleanup(self) -> None:
         """Nothing outlives a fake."""
@@ -374,6 +394,13 @@ class GitHubDriver:
         self._wait_merged(restorer)
         self.api("DELETE", f"/repos/{self.repo}/git/refs/heads/{name}")
 
+    def no_required_check(
+        self, admin_token: str | None
+    ) -> AbstractContextManager[None]:
+        """Remove the ruleset's required checks for the block; the ruleset comes back."""
+        assert admin_token, "the live leg needs the admin token to edit the ruleset"
+        return self.ruleset_required_checks([], admin_token)
+
     @contextmanager
     def ruleset_required_checks(
         self, contexts: list[str], admin_token: str
@@ -398,7 +425,8 @@ class GitHubDriver:
             yield
         finally:
             restored = {k: original[k] for k in _RULESET_WRITABLE if k in original}
-            self.api("PUT", path, token=admin_token, json=restored)
+            put = self.api("PUT", path, token=admin_token, json=restored)
+            assert put.is_success, f"ruleset NOT restored: {put.status_code} {put.text}"
 
 
 _RULESET_WRITABLE = (

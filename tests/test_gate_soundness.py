@@ -20,6 +20,7 @@ import pytest
 from depot.config import Credentials
 from depot.forge.base import (
     BranchConflictError,
+    ForgeError,
     GateStatus,
     HeadMovedError,
     NotMergeableError,
@@ -138,19 +139,19 @@ def test_a_red_required_check_never_merges_under_auto_merge(driver: Driver) -> N
 # 2. No required check ---------------------------------------------------------------
 
 
-@GITHUB_ONLY
-def test_auto_merge_with_no_required_check_is_observed(
-    driver: GitHubDriver, admin_token: str, observe: Callable[[str], None]
+@FORGE_FREE
+def test_a_base_with_no_required_check_is_refused_and_nothing_merges(
+    driver: Driver,
 ) -> None:
-    """With nothing required, record whether a red PR merges when asked."""
+    """With nothing required the Gate is open: Depot refuses to judge, and nothing merges."""
     pr = driver.open_pr(Outcome.FAIL)
     sha = driver.head(pr)
 
-    with driver.ruleset_required_checks([], admin_token):
-        driver.wait(pr)
-        attempt_merge(driver, pr, sha)
+    with driver.no_required_check(os.environ.get("DEPOT_CONTRACT_ADMIN_TOKEN")):
+        with pytest.raises(ForgeError, match="no required checks"):
+            driver.forge.gate_status(pr, sha)
 
-    observe(f"red PR merged with no required check: merged={merged(driver, pr)}")
+    assert not merged(driver, pr)
 
 
 # 3. A skipped required job ----------------------------------------------------------
