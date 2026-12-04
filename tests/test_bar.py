@@ -40,7 +40,7 @@ def docs() -> FileChange:
 
 
 def test_a_docs_only_pr_is_t0_and_waits_for_the_merge_lane(world: World) -> None:
-    """Every file a T0 path under the cap: depot:t0 and in the Merge lane, not escalated."""
+    """Every file a T0 path under the cap: T0, in the Merge lane, not an Escalation."""
     world.forge.script_diff(docs())
 
     code, output = world.run()

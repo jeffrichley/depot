@@ -124,7 +124,7 @@ def test_the_scan_exposes_counts_per_tier(world: WatchWorld) -> None:
 def test_a_hand_marked_revert_is_counted_without_a_scan_finding_it(
     world: WatchWorld,
 ) -> None:
-    """Jeff's own `depot:reverted` mark counts, and the scan leaves it alone."""
+    """A Revert mark Jeff put on by hand counts, and the scan leaves it alone."""
     pr = world.forge.add_merged_pr(REPO, 7, tier=Tier.T0)
     world.forge.mark_reverted_by_hand(pr)
 

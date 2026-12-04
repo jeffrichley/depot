@@ -430,7 +430,7 @@ class Forge(Protocol):
     ) -> PullRequest:
         """Open a PR from `branch` and move the Ticket to review.
 
-        The PR is escalated (T2, `needs-jeff`) as it opens, so it fails closed if the
+        The PR is an Escalation (T2) as it opens, so it fails closed if the
         Bar never runs; `set_tier` then replaces that with the Bar's verdict.
         """
         ...
@@ -488,9 +488,9 @@ class Forge(Protocol):
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
         """Stamp `pr` with `tier` and state `why` in its one why-comment.
 
-        Postconditions: `pr` carries exactly one Tier label; the why-comment is
-        edited in place, never duplicated; T2 is escalated (needs-jeff, owner
-        @-mentioned) and T0/T1 are not; T0/T1 wait for the Merge lane.
+        Postconditions: `pr` has exactly one Tier; the why-comment is edited in place,
+        never duplicated; T2 is an Escalation (the owner @-mentioned) and T0/T1 are not;
+        T0/T1 wait for the Merge lane.
         """
         ...
 
@@ -589,7 +589,7 @@ class Forge(Protocol):
         ...
 
     def mark_reverted(self, pr: PullRequestRef, revert_url: str) -> None:
-        """Mark `pr` reverted: the label, and one comment linking the revert.
+        """Mark `pr` reverted: the Revert mark, and one comment linking the revert.
 
         Postcondition: marking twice leaves one mark and one comment, and the owner is
         @-mentioned once.

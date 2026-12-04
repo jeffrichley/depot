@@ -46,7 +46,7 @@ def test_the_pr_is_pushed_under_the_ticket_and_run_branch(world: World) -> None:
 
 
 def test_every_pr_fails_closed_until_the_bar_lands(world: World) -> None:
-    """The PR is escalated (T2, needs-jeff) as it opens."""
+    """The PR is an Escalation (T2) as it opens."""
     world.runner.script_success()
 
     world.run()
