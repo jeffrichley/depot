@@ -380,10 +380,9 @@ class WaystationRunner:
 
     def series_changes(self, repo: str, run_id: str, base_sha: str) -> SeriesChanges:
         """Read the paths and the patch of the run's preserved series."""
-        paths, patch = hostgit.series_changes(
+        return hostgit.series_changes(
             hostgit.clone_path(self._root, repo), run_id, base_sha
         )
-        return SeriesChanges(paths=tuple(paths), patch=patch)
 
     def force_push(
         self, repo: str, run_id: str, url: str, branch: str, expect_sha: str

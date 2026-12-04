@@ -25,7 +25,7 @@ What `depot watch` sleeps on between polls. A signed webhook only triggers it, s
 _Avoid_: push notification, event source
 
 **Runner**:
-Depot's one door to waystation and to git on the host: it runs an agent in a sandbox and pushes the result.
+Depot's one door to waystation and to git on the host: it runs an agent in a sandbox, reads what the run changed, and pushes the result.
 _Avoid_: executor, worker
 
 **Watch list**:

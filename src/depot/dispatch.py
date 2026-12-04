@@ -1,4 +1,6 @@
-"""One Ticket's run, end to end: guard, claim, run, push, open the PR.
+"""One Ticket's run, end to end: guard, claim, run, check, push, open the PR.
+
+A run whose agent exited non-zero, or whose series edits CI, escalates before any push.
 
 Core logic only. It speaks to GitHub through the `Forge` and to waystation and host git
 through the `Runner`, so both are faked in its tests. A PR opens failing closed (T2,
@@ -435,7 +437,7 @@ class _Attempt:
         """
         base = result.base_sha
         if base is None:
-            return None
+            return "the run has no base commit, so its series cannot be checked for CI edits"
         changes = self.runner.series_changes(self.repo, result.run_id, base)
         ci = [p for p in changes.paths if p.startswith(CI_PREFIX)]
         if not ci:
@@ -448,8 +450,8 @@ class _Attempt:
         return (
             f"This change touches CI ({files}), which Depot's App may not push; apply "
             f"the patch by hand. The full series is on `{result.preserved}` in the "
-            f"host clone.\n\n<details><summary>patch</summary>\n\n```diff\n{patch}"
-            f"{cut}\n```\n\n</details>"
+            f"host clone.\n\n<details><summary>patch</summary>\n\n~~~~~diff\n{patch}"
+            f"{cut}\n~~~~~\n\n</details>"
         )
 
     def _open_pr(

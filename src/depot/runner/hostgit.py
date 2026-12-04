@@ -2,14 +2,16 @@
 
 Waystation lands only on a local checkout, so Depot keeps one clone per repo. Credentials
 ride in the URL of each command and are never written into the clone's config, and any
-error message has them scrubbed before it leaves here.
+error message has them scrubbed before it leaves here. Every command clears inherited
+credential helpers (`-c credential.helper=`), since the host's global config may name one
+that is missing.
 """
 
 import re
 import subprocess
 from pathlib import Path
 
-from depot.runner.base import RunnerError
+from depot.runner.base import RunnerError, SeriesChanges
 
 # Waystation needs a git identity on the host clone, or the run is refused.
 IDENTITY = {"user.name": "depot", "user.email": "depot@users.noreply.github.com"}
@@ -67,12 +69,12 @@ def push_run(clone: Path, url: str, run_id: str, branch: str) -> None:
     _git(clone, "branch", "-D", local)
 
 
-def series_changes(clone: Path, run_id: str, base_sha: str) -> tuple[list[str], str]:
+def series_changes(clone: Path, run_id: str, base_sha: str) -> SeriesChanges:
     """The paths `waystation/<run_id>` changed since `base_sha`, and its mailbox patch."""
     span = f"{base_sha}..refs/heads/waystation/{run_id}"
-    paths = _git(clone, "diff", "--name-only", "-z", span).split("\0")
-    patch = _git(clone, "format-patch", "--stdout", span)
-    return [path for path in paths if path], patch
+    paths = _git(clone, "diff", "--name-only", "--no-renames", "-z", span).split("\0")
+    patch = _git(clone, "format-patch", "--stdout", "--binary", span)
+    return SeriesChanges(paths=tuple(p for p in paths if p), patch=patch)
 
 
 def fetch_pull_head(clone: Path, url: str, number: int, sha: str) -> None:
