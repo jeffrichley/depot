@@ -97,3 +97,9 @@ def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
 def clock() -> Callable[[], datetime]:
     """A frozen clock, injected wherever time matters."""
     return lambda: datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def real_clock() -> Callable[[], datetime]:
+    """The wall clock, for live GitHub legs: App JWTs must be signed with the real time."""
+    return lambda: datetime.now(UTC)

@@ -49,23 +49,25 @@ FORGE_FREE = pytest.mark.parametrize("driver", ["fake", "github"], indirect=True
 GITHUB_ONLY = pytest.mark.parametrize("driver", ["github"], indirect=True)
 
 
-def github_driver(clock: Callable[[], datetime]) -> GitHubDriver:
+def github_driver(real_clock: Callable[[], datetime]) -> GitHubDriver:
     if os.environ.get("DEPOT_CONTRACT") != "1":
         pytest.skip("GitHub leg runs under `just contract` only")
     repo = os.environ.get("DEPOT_CONTRACT_REPO", "jeffrichley/depot-proving-ground")
-    return GitHubDriver(GitHubForge(Credentials.from_env(), clock), repo)
+    return GitHubDriver(GitHubForge(Credentials.from_env(), real_clock), repo)
 
 
 @pytest.fixture
 def driver(
-    request: pytest.FixtureRequest, clock: Callable[[], datetime]
+    request: pytest.FixtureRequest,
+    clock: Callable[[], datetime],
+    real_clock: Callable[[], datetime],
 ) -> Iterator[Driver]:
     if request.param == "fake":
         forge = FakeForge(clock)
         forge.add_repo("jeffrichley/ok")
         staged: Driver = FakeDriver(forge, "jeffrichley/ok")
     else:
-        staged = github_driver(clock)
+        staged = github_driver(real_clock)
     yield staged
     staged.cleanup()
 

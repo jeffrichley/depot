@@ -237,10 +237,10 @@ def github_hand_mark(forge: GitHubForge, pr: PullRequestRef, kind: str) -> None:
     ).raise_for_status()
 
 
-def github_world(clock: Callable[[], datetime]) -> World:
+def github_world(real_clock: Callable[[], datetime]) -> World:
     if os.environ.get("DEPOT_CONTRACT") != "1":
         pytest.skip("GitHub leg runs under `just contract` only")
-    forge = GitHubForge(Credentials.from_env(), clock)
+    forge = GitHubForge(Credentials.from_env(), real_clock)
     repo = os.environ.get("DEPOT_CONTRACT_REPO", "jeffrichley/depot-proving-ground")
     return World(
         forge,
@@ -265,8 +265,14 @@ def github_world(clock: Callable[[], datetime]) -> World:
 
 
 @pytest.fixture(params=["fake", "github"])
-def world(request: pytest.FixtureRequest, clock: Callable[[], datetime]) -> World:
-    return fake_world(clock) if request.param == "fake" else github_world(clock)
+def world(
+    request: pytest.FixtureRequest,
+    clock: Callable[[], datetime],
+    real_clock: Callable[[], datetime],
+) -> World:
+    if request.param == "fake":
+        return fake_world(clock)
+    return github_world(real_clock)
 
 
 def test_sandbox_token_is_one_repo_with_issues_and_contents_read_only(
