@@ -120,6 +120,7 @@ class FakeForge:
         self._pr_bodies: dict[int, str] = {}
         self._ticket_escalations: dict[tuple[str, int], str] = {}
         self._claim_lost_to_other: set[tuple[str, int]] = set()
+        self._label_failures: set[tuple[str, int]] = set()
         self.minted_tokens: list[Token] = []
         # Run failure handling (ticket #28)
         self._released: dict[tuple[str, int], str] = {}
@@ -277,6 +278,9 @@ class FakeForge:
             raise AlreadyClaimedError(f"{repo}#{number} was claimed by another host")
         if ticket.state is not TicketState.UNCLAIMED:
             raise AlreadyClaimedError(f"{repo}#{number} is {ticket.state.value}")
+        if key in self._label_failures:
+            self._label_failures.discard(key)
+            raise ForgeError(f"GitHub refused to label {repo}#{number}: 422")
         self._claims[key] = claim
         self._claimed_at[key] = self._clock()
         self._set_state(repo, number, TicketState.RUNNING)
@@ -290,6 +294,10 @@ class FakeForge:
                     "last_comment_id": edit.get("last_comment_id"),
                 }
             )
+
+    def fail_claim_labelling(self, repo: str, number: int) -> None:
+        """Make the next claim of this Ticket fail while labelling it, as GitHub can."""
+        self._label_failures.add((repo, number))
 
     def find_open_pr(self, repo: str, number: int) -> PullRequest | None:
         """The open PR for the Ticket, if any."""

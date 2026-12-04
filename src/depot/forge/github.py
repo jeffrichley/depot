@@ -421,9 +421,39 @@ class GitHubForge:
         response = self._request(
             method, f"/repos/{repo}{path}", self.write_token(repo).value, json=json
         )
+        if (
+            response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
+            and json is not None
+            and method == "POST"
+            and path.endswith("/labels")
+            and "/issues/" in path
+        ):
+            # Adding a label the repo lacks makes GitHub create it, and parallel adds
+            # of the same new label race: the loser gets a 422. Make the labels exist,
+            # then add once more.
+            for name in json["labels"]:
+                self._create_label(repo, name)
+            response = self._request(
+                method, f"/repos/{repo}{path}", self.write_token(repo).value, json=json
+            )
         if response.status_code not in ok_statuses:
             _ok(response, action)
         return response
+
+    def _create_label(self, repo: str, name: str) -> None:
+        """Make sure label `name` exists on `repo`; already existing is success."""
+        response = self._request(
+            "POST",
+            f"/repos/{repo}/labels",
+            self.write_token(repo).value,
+            json={"name": name},
+        )
+        if response.status_code == httpx.codes.UNPROCESSABLE_ENTITY and any(
+            error.get("code") == "already_exists"
+            for error in response.json().get("errors", [])
+        ):
+            return
+        _ok(response, f"create the label {name} on {repo}")
 
     def _comments(self, repo: str, number: int) -> list[dict[str, Any]]:
         return list(

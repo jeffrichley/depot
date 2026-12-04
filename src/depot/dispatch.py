@@ -386,6 +386,12 @@ class _Attempt:
                         "`depot image build` resumes claiming.",
                     )
                     return report
+                case ForgeError() as refused:
+                    # The claim could not be written (labelling failed): Depot's own
+                    # trouble, not the Ticket's, so it goes back in line.
+                    return self.release(
+                        f"the claim could not be recorded: {refused}", run_id
+                    )
                 case SetupFailedError() as failed:
                     return self.escalate(f"setup failed: {failed}", run_id)
         reason = f"the run failed at stage {result.stage}: {describe_failure(failure)}"

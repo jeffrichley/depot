@@ -8,6 +8,7 @@ the PR gate runs the fake leg alone, so the fake cannot drift from the real adap
 import os
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -434,6 +435,23 @@ def test_a_claim_makes_the_ticket_running_and_counted(world: World) -> None:
         lambda: world.forge.count_running(world.repo), lambda n: n == before + 1
     )
     assert count == before + 1
+
+
+def test_three_claims_made_at_once_all_succeed(world: World) -> None:
+    """Parallel first claims share the new running label: none loses it to a race."""
+    numbers = [ticket_of(world) for _ in range(3)]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(world.forge.claim_ticket, world.repo, n, sample_claim())
+            for n in numbers
+        ]
+        for future in futures:
+            future.result()
+
+    assert {world.forge.get_ticket(world.repo, n).state for n in numbers} == {
+        TicketState.RUNNING
+    }
 
 
 def test_a_second_claim_on_the_same_ticket_is_refused(world: World) -> None:
