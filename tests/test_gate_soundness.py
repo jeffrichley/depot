@@ -17,7 +17,12 @@ from pathlib import Path
 import pytest
 
 from depot.config import Credentials
-from depot.forge.base import GateStatus, HeadMovedError, PullRequestRef
+from depot.forge.base import (
+    BranchConflictError,
+    GateStatus,
+    HeadMovedError,
+    PullRequestRef,
+)
 from depot.forge.fake import FakeForge
 from depot.forge.github import GitHubForge
 from proving import (
@@ -195,6 +200,22 @@ def test_a_stale_base_is_behind_then_fails_after_update_branch(driver: Driver) -
     assert fresh != stale
     assert driver.forge.gate_status(pr, fresh) is GateStatus.FAILING
     assert not merged(driver, pr)
+
+
+@FORGE_FREE
+def test_a_pr_that_conflicts_with_its_base_is_behind_and_update_branch_conflicts(
+    driver: Driver,
+) -> None:
+    """A conflicting PR must reach update-branch, which reports the conflict."""
+    pr = driver.open_pr(Outcome.PASS)
+    driver.wait(pr)
+
+    driver.land_conflicting_change(pr)
+    head = driver.head(pr)
+
+    assert driver.forge.gate_status(pr, head) is GateStatus.BEHIND
+    with pytest.raises(BranchConflictError):
+        driver.forge.update_branch(pr)
 
 
 # 6. Push after arming ---------------------------------------------------------------

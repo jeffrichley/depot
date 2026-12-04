@@ -355,6 +355,17 @@ def test_gate_status_is_behind_when_the_base_moved_even_with_green_checks(
     assert forge.gate_status(PR, "h1") == GateStatus.BEHIND
 
 
+def test_gate_status_is_behind_when_the_pr_conflicts_with_its_base(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """GitHub calls a conflicting PR `dirty`; it must reach update-branch, not pass."""
+    github.rules = [sound_rule()]
+    github.check_runs = [run()]
+    github.pull["mergeable_state"] = "dirty"
+
+    assert forge.gate_status(PR, "h1") == GateStatus.BEHIND
+
+
 def test_gate_status_is_head_moved_for_another_sha_and_merged_once_merged(
     forge: GitHubForge, github: FakeGitHub
 ) -> None:

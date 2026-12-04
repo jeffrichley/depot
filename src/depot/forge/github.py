@@ -957,7 +957,10 @@ class GitHubForge:
             return GateStatus.MERGED
         if pull["head"]["sha"] != sha:
             return GateStatus.HEAD_MOVED
-        if pull["mergeable_state"] == "behind":
+        # `dirty` is a conflict with the base. Calling it BEHIND sends the lane to
+        # update-branch, which raises the conflict the Resolver handles; as PASSING,
+        # arming would fail on every poll.
+        if pull["mergeable_state"] in ("behind", "dirty"):
             return GateStatus.BEHIND
         required = self._required_checks(pr, pull["base"]["ref"], token)
         if not required:

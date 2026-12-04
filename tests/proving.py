@@ -76,6 +76,10 @@ class Driver(Protocol):
         """Merge to the base a change that `pr` (with `uses_lib`) cannot survive."""
         ...
 
+    def land_conflicting_change(self, pr: PullRequestRef) -> None:
+        """Merge to the base a change to the file `pr` adds, so `pr` now conflicts."""
+        ...
+
     def cleanup(self) -> None:
         """Undo everything the case left on the repo."""
         ...
@@ -122,6 +126,11 @@ class FakeDriver:
         self.forge.advance_base(self.repo)
         self._outcomes[pr] = Outcome.FAIL
 
+    def land_conflicting_change(self, pr: PullRequestRef) -> None:
+        """The base moves on and `pr` no longer merges into it."""
+        self.forge.advance_base(self.repo)
+        self.forge.script_conflict(pr)
+
     def cleanup(self) -> None:
         """Nothing outlives a fake."""
 
@@ -136,6 +145,7 @@ class GitHubDriver:
         self._client = httpx.Client(base_url="https://api.github.com", timeout=30)
         self._branches: dict[PullRequestRef, str] = {}
         self._restore: list[tuple[str, str]] = []  # (path, text) to put back on base
+        self._remove: list[str] = []  # files a case added to base, to delete again
 
     def api(
         self,
@@ -268,6 +278,18 @@ class GitHubDriver:
         self.forge.arm_merge(breaker, self.head(breaker))
         self._wait_merged(breaker)
 
+    def land_conflicting_change(self, pr: PullRequestRef) -> None:
+        """Land on the base a different version of the file `pr` adds."""
+        path = f"contract/{self._branches[pr].split('/')[1]}.txt"
+        name = f"contract/{uuid.uuid4().hex[:8]}"
+        self._branch_from_base(name)
+        assert self.write_file(name, path, "base version").is_success
+        rival = self.open_branch_pr(name, f"contract conflict {name}")
+        self.wait(rival)
+        self.forge.arm_merge(rival, self.head(rival))
+        self._wait_merged(rival)
+        self._remove.append(path)
+
     def _wait_merged(self, pr: PullRequestRef) -> None:
         deadline = time.monotonic() + CI_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
@@ -295,6 +317,15 @@ class GitHubDriver:
             self.forge.arm_merge(restorer, self.head(restorer))
             self._wait_merged(restorer)
         self._restore.clear()
+        for path in self._remove:
+            name = f"contract/{uuid.uuid4().hex[:8]}"
+            self._branch_from_base(name)
+            self.delete_file(name, path)
+            remover = self.open_branch_pr(name, f"contract remove {name}")
+            self.wait(remover)
+            self.forge.arm_merge(remover, self.head(remover))
+            self._wait_merged(remover)
+        self._remove.clear()
         self._client.close()
 
     @contextmanager
