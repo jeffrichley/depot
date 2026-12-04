@@ -18,6 +18,7 @@ from depot.config import (
     resolve_config_path,
 )
 from depot.forge.github import GitHubForge
+from depot.selector import build_plan
 
 INVALID_EXIT = 2  # exit code for an invalid config, per the 0/1/2 convention
 
@@ -97,3 +98,44 @@ def check(
         if not as_json:
             typer.echo("error: " + "; ".join(details), err=True)
     raise typer.Exit(code)
+
+
+# --- depot plan ---------------------------------------------------------------------
+
+
+@app.command()
+def plan(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine output.")] = False,
+) -> None:
+    """Show which Tickets the next poll would claim, in order, and why others wait.
+
+    Exit 0 on a plan, 2 when the host config is invalid.
+    """
+    try:
+        host = load_host_config(resolve_config_path(config))
+        services = _services(ctx)
+    except ConfigError as error:
+        if as_json:
+            typer.echo(json.dumps({"ok": False, "error": str(error)}))
+        else:
+            typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+
+    result = build_plan(host, services.forge)
+    if as_json:
+        typer.echo(result.model_dump_json())
+        return
+    table = Table("order", "repo", "ticket", "title", "outcome")
+    for order, pick in enumerate(result.claims, start=1):
+        table.add_row(str(order), pick.repo, f"#{pick.number}", pick.title, "claim")
+    for skip in result.skipped:
+        table.add_row("", skip.repo, f"#{skip.number}", skip.title, skip.reason.value)
+    for repo_skip in result.repos_skipped:
+        table.add_row("", repo_skip.repo, "", repo_skip.detail, repo_skip.reason.value)
+    Console().print(table)
+    typer.echo(f"free slots: {result.free_slots}")
