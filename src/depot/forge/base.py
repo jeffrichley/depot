@@ -61,6 +61,62 @@ class GateReport(BaseModel):
         return not self.problems
 
 
+# --- Dispatch (ticket #27): claiming a Ticket and opening its PR ------------------
+
+
+class AlreadyClaimedError(ForgeError):
+    """A Ticket is claimed (or has a live attempt) already; nothing was changed."""
+
+
+class TicketState(StrEnum):
+    """Where a Ticket is in Depot's life for it."""
+
+    UNCLAIMED = "unclaimed"
+    RUNNING = "running"
+    IN_REVIEW = "in_review"
+    NEEDS_JEFF = "needs_jeff"
+
+
+class Ticket(BaseModel):
+    """A Ticket as the Forge reads it: what a claim records and a run needs."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    number: int
+    title: str
+    body: str
+    state: TicketState
+    body_hash: str
+    last_comment_id: str | None = None
+
+
+class Claim(BaseModel):
+    """What a claim comment records about one attempt."""
+
+    model_config = ConfigDict(frozen=True)
+
+    host: str
+    run_id: str
+    image_tag: str
+    image_id: str
+    claude_code_version: str
+    plugin_version: str
+    body_hash: str
+    last_comment_id: str | None = None
+
+
+class PullRequest(BaseModel):
+    """A pull request Depot opened for a Ticket."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    number: int
+    url: str
+    branch: str
+
+
 class Forge(Protocol):
     """Everything Depot asks of a code forge."""
 
@@ -90,4 +146,50 @@ class Forge(Protocol):
 
     def remote_url(self, repo: str, scope: Scope) -> str:
         """A git remote URL carrying a credential of `scope`, for plain git."""
+        ...
+
+    # --- Dispatch (ticket #27) ---
+
+    def get_ticket(self, repo: str, number: int) -> Ticket:
+        """Read a Ticket with its state, body hash and last non-Depot comment id.
+
+        Raises:
+            ForgeError: There is no such issue, or it could not be read.
+        """
+        ...
+
+    def claim_ticket(self, repo: str, number: int, claim: Claim) -> None:
+        """Claim a Ticket for one attempt, then re-read to confirm it is ours.
+
+        Postcondition: on return, no other attempt holds the Ticket.
+
+        Raises:
+            AlreadyClaimedError: The Ticket was claimed first by someone else.
+        """
+        ...
+
+    def count_running(self, repos: tuple[str, ...]) -> int:
+        """How many open Tickets across `repos` are claimed and running."""
+        ...
+
+    def find_open_pr(self, repo: str, number: int) -> PullRequest | None:
+        """The open Depot PR for a Ticket, whatever attempt opened it."""
+        ...
+
+    def attempt_branch(self, number: int, run_id: str) -> str:
+        """The branch name an attempt on a Ticket is pushed under."""
+        ...
+
+    def open_pr(
+        self, repo: str, number: int, branch: str, title: str, body: str
+    ) -> PullRequest:
+        """Open a PR from `branch` and move the Ticket to review.
+
+        Until the Bar lands, the PR is escalated (T2, `needs-jeff`) as it opens:
+        it fails closed.
+        """
+        ...
+
+    def escalate_ticket(self, repo: str, number: int, reason: str) -> None:
+        """Route a Ticket to Jeff with `reason`, ending the attempt on it."""
         ...

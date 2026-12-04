@@ -1,0 +1,207 @@
+"""GitHubForge's dispatch encoding, against a scripted in-memory GitHub.
+
+The live behaviour is the contract suite's (`just contract`). These pin the rules the
+adapter itself owns: how a Ticket's state reads from labels, which claim comment wins,
+and that an old attempt's claim never blocks a retry.
+"""
+
+import json
+import re
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from depot.config import Credentials
+from depot.forge.base import AlreadyClaimedError, Claim, TicketState
+from depot.forge.github import GitHubForge
+
+REPO = "jeffrichley/proving"
+
+
+class FakeIssues:
+    """Issues, comments, labels and pulls for one repo, keyed like the REST API."""
+
+    def __init__(self) -> None:
+        self.labels: list[str] = []
+        self.comments: list[dict[str, Any]] = []
+        self.pulls: list[dict[str, Any]] = []
+        self.before_claim_read: Callable[[], None] | None = None
+        self._next_id = 100
+
+    def add_comment(self, body: str) -> dict[str, Any]:
+        self._next_id += 1
+        comment = {"id": self._next_id, "body": body}
+        self.comments.append(comment)
+        return comment
+
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
+        path, method = request.url.path, request.method
+        if path.endswith("/installation"):
+            return httpx.Response(200, json={"id": 7})
+        if path == "/app/installations/7/access_tokens":
+            body = json.loads(request.content)
+            return httpx.Response(
+                201,
+                json={
+                    "token": "ghs_x",
+                    "expires_at": "2026-12-03T13:00:00+00:00",
+                    "permissions": {},
+                    "repositories": [{"name": n} for n in body["repositories"]],
+                },
+            )
+        if path == f"/repos/{REPO}/issues/5" and method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "title": "T",
+                    "body": "B",
+                    "labels": [{"name": n} for n in self.labels],
+                },
+            )
+        if path == f"/repos/{REPO}/issues/5/comments" and method == "GET":
+            return httpx.Response(200, json=self.comments)
+        if path == f"/repos/{REPO}/issues/5/comments" and method == "POST":
+            comment = self.add_comment(json.loads(request.content)["body"])
+            return httpx.Response(201, json=comment)
+        if path == f"/repos/{REPO}/issues/5/labels" and method == "POST":
+            self.labels += json.loads(request.content)["labels"]
+            return httpx.Response(200, json=[])
+        if re.fullmatch(rf"/repos/{REPO}/issues/5/labels/.+", path):
+            name = path.rsplit("/", 1)[1].replace("%3A", ":")
+            self.labels = [n for n in self.labels if n != name]
+            return httpx.Response(200, json=[])
+        if re.fullmatch(rf"/repos/{REPO}/issues/comments/\d+", path):
+            gone = int(path.rsplit("/", 1)[1])
+            self.comments = [c for c in self.comments if c["id"] != gone]
+            return httpx.Response(204)
+        if path == f"/repos/{REPO}/pulls" and method == "GET":
+            return httpx.Response(200, json=self.pulls)
+        return httpx.Response(500, json={"message": f"unscripted {method} {path}"})
+
+
+@pytest.fixture(scope="module")
+def credentials() -> Credentials:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    return Credentials(app_id="123", private_key=pem)
+
+
+@pytest.fixture
+def issues() -> FakeIssues:
+    return FakeIssues()
+
+
+@pytest.fixture
+def forge(
+    issues: FakeIssues, credentials: Credentials, clock: Callable[[], datetime]
+) -> GitHubForge:
+    client = httpx.Client(
+        base_url="https://api.github.com",
+        transport=httpx.MockTransport(issues.handle),
+    )
+    return GitHubForge(credentials, clock, client)
+
+
+def claim(run_id: str = "aaaa1111") -> Claim:
+    return Claim(
+        host="h",
+        run_id=run_id,
+        image_tag="t",
+        image_id="i",
+        claude_code_version="1",
+        plugin_version="1",
+        body_hash="x",
+    )
+
+
+@pytest.mark.parametrize(
+    ("labels", "state"),
+    [
+        ([], TicketState.UNCLAIMED),
+        (["ready-for-agent", "depot:running"], TicketState.RUNNING),
+        (["depot:in-review"], TicketState.IN_REVIEW),
+        (["depot:running", "depot:needs-jeff"], TicketState.NEEDS_JEFF),
+    ],
+)
+def test_ticket_state_reads_from_depot_labels(
+    forge: GitHubForge, issues: FakeIssues, labels: list[str], state: TicketState
+) -> None:
+    """The Ticket's state is its Depot label, needs-jeff outranking the rest."""
+    issues.labels = labels
+
+    assert forge.get_ticket(REPO, 5).state is state
+
+
+def test_last_comment_id_skips_depots_own_comments(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """A Depot comment never counts as the last comment a person wrote."""
+    person = issues.add_comment("please also handle X")
+    issues.add_comment("<!-- depot -->\nsomething from Depot")
+
+    assert forge.get_ticket(REPO, 5).last_comment_id == str(person["id"])
+
+
+def test_a_claim_that_is_oldest_holds_the_ticket(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """With no rival claim comment, claiming leaves the Ticket running."""
+    forge.claim_ticket(REPO, 5, claim())
+
+    assert forge.get_ticket(REPO, 5).state is TicketState.RUNNING
+
+
+def test_a_claim_loses_to_an_older_claim_comment_and_withdraws_itself(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """When another host's claim comment is older, ours is refused and removed."""
+    original = forge.get_ticket
+
+    def rival_wins_the_race(repo: str, number: int) -> Any:
+        ticket = original(repo, number)
+        issues.add_comment("<!-- depot -->\n<!-- depot:claim run=bbbb2222 -->\nrival")
+        return ticket
+
+    forge.get_ticket = rival_wins_the_race  # type: ignore[method-assign]
+
+    with pytest.raises(AlreadyClaimedError):
+        forge.claim_ticket(REPO, 5, claim())
+
+    assert not any("aaaa1111" in c["body"] for c in issues.comments)
+
+
+def test_an_ended_attempts_claim_does_not_block_a_retry(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """Escalating then clearing the label lets a new claim win over the old comment."""
+    forge.claim_ticket(REPO, 5, claim("aaaa1111"))
+    forge.escalate_ticket(REPO, 5, "it broke")
+    issues.labels = []  # Jeff removes depot:needs-jeff
+
+    forge.claim_ticket(REPO, 5, claim("cccc3333"))
+
+    assert forge.get_ticket(REPO, 5).state is TicketState.RUNNING
+
+
+def test_an_open_pr_is_found_by_the_ticket_branch_prefix(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """Only a PR whose head branch is `depot/<n>-*` belongs to the Ticket."""
+    issues.pulls = [
+        {"number": 1, "html_url": "u1", "head": {"ref": "depot/55-aaaa1111"}},
+        {"number": 2, "html_url": "u2", "head": {"ref": "depot/5-bbbb2222"}},
+    ]
+
+    found = forge.find_open_pr(REPO, 5)
+
+    assert found is not None
+    assert found.number == 2

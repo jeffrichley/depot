@@ -13,7 +13,14 @@ from datetime import datetime
 import pytest
 
 from depot.config import Credentials, parse_repo_config
-from depot.forge.base import AppNotInstalledError, Forge, Scope
+from depot.forge.base import (
+    AlreadyClaimedError,
+    AppNotInstalledError,
+    Claim,
+    Forge,
+    Scope,
+    TicketState,
+)
 from depot.forge.fake import FakeForge
 from depot.forge.github import GitHubForge
 
@@ -29,6 +36,8 @@ class World:
     uninstalled_repo: str  # App not installed
     no_toml_repo: str | None  # App installed, no depot.toml
     bad_gate_repo: str | None  # App installed, Gate config unsound
+    new_ticket: Callable[[], int] | None = None  # dispatch: a fresh unclaimed Ticket
+    new_branch: Callable[[int], str] | None = None  # dispatch: a pushed Ticket branch
 
 
 def fake_world(clock: Callable[[], datetime]) -> World:
@@ -36,24 +45,73 @@ def fake_world(clock: Callable[[], datetime]) -> World:
     forge.add_repo("jeffrichley/ok", depot_toml=VALID_DEPOT_TOML)
     forge.add_repo("jeffrichley/no-toml")
     forge.add_repo("jeffrichley/bad-gate", gate_problems=("strict checks are off",))
+    counter = iter(range(1, 1000))
+
+    def new_ticket() -> int:
+        number = next(counter)
+        forge.add_ticket("jeffrichley/ok", number, title="Add a thing")
+        return number
+
     return World(
         forge,
         repo="jeffrichley/ok",
         uninstalled_repo="jeffrichley/stranger",
         no_toml_repo="jeffrichley/no-toml",
         bad_gate_repo="jeffrichley/bad-gate",
+        new_ticket=new_ticket,
+        new_branch=lambda number: f"depot/{number}-{next(counter):08d}",
     )
+
+
+def github_new_ticket(forge: GitHubForge, repo: str) -> int:
+    """Open a throwaway issue on the proving ground (live leg only)."""
+    response = forge._request(  # noqa: SLF001 - test helper beside the adapter
+        "POST",
+        f"/repos/{repo}/issues",
+        forge.write_token(repo).value,
+        json={
+            "title": "contract: throwaway ticket",
+            "body": "Created by `just contract`.",
+        },
+    )
+    response.raise_for_status()
+    return int(response.json()["number"])
+
+
+def github_new_branch(forge: GitHubForge, repo: str, number: int) -> str:
+    """Push a branch with one commit to the proving ground (live leg only)."""
+    token = forge.write_token(repo).value
+    base = forge._request("GET", f"/repos/{repo}", token).json()["default_branch"]  # noqa: SLF001
+    sha = forge._request("GET", f"/repos/{repo}/git/ref/heads/{base}", token)  # noqa: SLF001
+    branch = f"depot/{number}-{os.urandom(4).hex()}"
+    forge._request(  # noqa: SLF001
+        "POST",
+        f"/repos/{repo}/git/refs",
+        token,
+        json={"ref": f"refs/heads/{branch}", "sha": sha.json()["object"]["sha"]},
+    ).raise_for_status()
+    forge._request(  # noqa: SLF001
+        "PUT",
+        f"/repos/{repo}/contents/contract-{branch.rsplit('-', 1)[1]}.txt",
+        token,
+        json={"message": "contract commit", "content": "aGk=", "branch": branch},
+    ).raise_for_status()
+    return branch
 
 
 def github_world(clock: Callable[[], datetime]) -> World:
     if os.environ.get("DEPOT_CONTRACT") != "1":
         pytest.skip("GitHub leg runs under `just contract` only")
+    forge = GitHubForge(Credentials.from_env(), clock)
+    repo = os.environ.get("DEPOT_CONTRACT_REPO", "jeffrichley/depot-proving-ground")
     return World(
-        GitHubForge(Credentials.from_env(), clock),
-        repo=os.environ.get("DEPOT_CONTRACT_REPO", "jeffrichley/depot-proving-ground"),
+        forge,
+        repo=repo,
         uninstalled_repo=os.environ["DEPOT_CONTRACT_UNINSTALLED_REPO"],
         no_toml_repo=os.environ.get("DEPOT_CONTRACT_NO_TOML_REPO"),
         bad_gate_repo=os.environ.get("DEPOT_CONTRACT_BAD_GATE_REPO"),
+        new_ticket=lambda: github_new_ticket(forge, repo),
+        new_branch=lambda number: github_new_branch(forge, repo, number),
     )
 
 
@@ -133,3 +191,91 @@ def test_remote_url_points_at_the_repo_for_each_scope(world: World) -> None:
     assert read.endswith(f"/{world.repo}.git")
     assert write.endswith(f"/{world.repo}.git")
     assert read != write
+
+
+# --- Dispatch (ticket #27) ------------------------------------------------------------
+
+
+def sample_claim(**overrides: str) -> Claim:
+    fields = {
+        "host": "contract-host",
+        "run_id": "abcd1234",
+        "image_tag": "tag",
+        "image_id": "sha256:1",
+        "claude_code_version": "2.1.0",
+        "plugin_version": "1.3.2",
+        "body_hash": "h",
+    }
+    return Claim(**{**fields, **overrides})
+
+
+def ticket_of(world: World) -> int:
+    if world.new_ticket is None:
+        pytest.skip("this world cannot create Tickets")
+    return world.new_ticket()
+
+
+def test_a_new_ticket_reads_as_unclaimed_with_its_title_and_body_hash(
+    world: World,
+) -> None:
+    """A Ticket nobody touched is unclaimed and carries a hash of its body."""
+    number = ticket_of(world)
+
+    ticket = world.forge.get_ticket(world.repo, number)
+
+    assert ticket.state is TicketState.UNCLAIMED
+    assert ticket.title
+    assert ticket.body_hash
+
+
+def test_a_claim_makes_the_ticket_running_and_counted(world: World) -> None:
+    """After claiming, the Ticket is running and counts against the slots."""
+    number = ticket_of(world)
+    before = world.forge.count_running((world.repo,))
+
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.RUNNING
+    assert world.forge.count_running((world.repo,)) == before + 1
+
+
+def test_a_second_claim_on_the_same_ticket_is_refused(world: World) -> None:
+    """A claimed Ticket cannot be claimed again."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+
+    with pytest.raises(AlreadyClaimedError):
+        world.forge.claim_ticket(world.repo, number, sample_claim(run_id="eeee5555"))
+
+
+def test_escalating_a_ticket_ends_its_attempt(world: World) -> None:
+    """An escalated Ticket is needs-jeff and no longer running."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    before = world.forge.count_running((world.repo,))
+
+    world.forge.escalate_ticket(world.repo, number, "the agent gave up")
+
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.NEEDS_JEFF
+    assert world.forge.count_running((world.repo,)) == before - 1
+
+
+def test_the_attempt_branch_carries_the_ticket_and_run_id(world: World) -> None:
+    """The branch name an attempt is pushed under names Ticket number and run id."""
+    assert world.forge.attempt_branch(7, "abcd1234") == "depot/7-abcd1234"
+
+
+def test_an_opened_pr_is_findable_and_moves_the_ticket_to_review(
+    world: World,
+) -> None:
+    """Opening a PR makes it the Ticket's open PR and puts the Ticket in review."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    branch = world.new_branch(number)
+
+    pr = world.forge.open_pr(world.repo, number, branch, "feat: add a thing", "body")
+
+    assert world.forge.find_open_pr(world.repo, number) == pr
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
