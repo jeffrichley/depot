@@ -494,7 +494,13 @@ def test_a_ticket_whose_pr_was_closed_unmerged_is_released_back_in_line(
 
     world.close_pr(pr)
 
-    assert number in world.forge.release_closed_reviews(world.repo)
+    # GitHub's PR list trails a close by seconds; a release happens once, so keep them all.
+    freed: list[int] = []
+    eventually(
+        lambda: freed.extend(world.forge.release_closed_reviews(world.repo)) or freed,
+        lambda seen: number in seen,
+    )
+    assert freed.count(number) == 1
     assert world.forge.get_ticket(world.repo, number).state is TicketState.UNCLAIMED
     assert number not in world.forge.release_closed_reviews(world.repo)
 
