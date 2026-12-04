@@ -15,6 +15,7 @@ from waystation import RunResult
 
 from depot.forge.base import Token
 from depot.image import Image
+from depot.verdict import Verdict
 
 # The init line must list this plugin, and the Pocock plugin's skill we prompt with.
 REQUIRED_PLUGIN = "mattpocock-skills"
@@ -85,6 +86,30 @@ class ImplementReport:
 
 
 @dataclass(frozen=True)
+class AssessRequest:
+    """One Assessor run: a fresh read-only session on a PR's head checkout."""
+
+    repo: str
+    pr_number: int
+    head_sha: str
+    prompt: str
+    model: str
+    sandbox_token: Token
+    fetch_url: str = field(repr=False)
+    image_pin: str | None
+    agent_wall: int
+    agent_silence: int
+
+
+@dataclass(frozen=True)
+class AssessReport:
+    """The Assessor run's result; its outcome is the agent's `Verdict`."""
+
+    result: RunResult[Verdict]
+    model: str | None = None  # the model the init line says actually ran
+
+
+@dataclass(frozen=True)
 class Reaped:
     """What `Runner.reap` removed for one run id."""
 
@@ -123,5 +148,13 @@ class Runner(Protocol):
         """Remove the sandbox container and temp workspace of exactly `run_id`.
 
         Never touches another run's: the caller names only run ids from its own claims.
+        """
+        ...
+
+    def assess(self, request: AssessRequest) -> AssessReport:
+        """Run the read-only Assessor on the PR's head and report its verdict.
+
+        Raises:
+            RunnerError: Nothing could start (no image, the head is not fetchable).
         """
         ...

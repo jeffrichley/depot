@@ -36,6 +36,7 @@ from depot.forge.base import (
     RunningTicket,
     Scope,
     Ticket,
+    TicketContext,
     TicketDetail,
     TicketState,
     Tier,
@@ -163,6 +164,8 @@ LABEL_IMAGE_BROKEN = "depot:image-broken"
 # Bar encoding (ticket #29): one Tier label per PR, and one why-comment found by its mark.
 LABEL_MERGING = "depot:merging"
 WHY_MARK = "<!-- depot:why -->"
+BRIEF_HEADING = "## Agent Brief"
+HTTP_OK = 200
 TIER_LABELS = {tier: f"depot:{tier.value}" for tier in Tier}
 
 
@@ -682,6 +685,35 @@ class GitHubForge:
                 if match is not None:
                     return Claim.model_validate_json(match.group(1))
         return None
+
+    # --- Assessor (ticket #30) ---
+
+    def read_ticket_context(self, repo: str, number: int) -> TicketContext:
+        """The issue, its newest `## Agent Brief` comment and its parent issue."""
+        issue = self._call(
+            "GET", repo, f"/issues/{number}", f"read {repo}#{number}"
+        ).json()
+        briefs = [
+            c["body"]
+            for c in self._comments(repo, number)
+            if COMMENT_MARK not in c["body"]
+            and c["body"].lstrip().startswith(BRIEF_HEADING)
+        ]
+        parent = self._call(
+            "GET",
+            repo,
+            f"/issues/{number}/parent",
+            f"read the parent of {repo}#{number}",
+            ok_statuses=(404,),
+        )
+        found = parent.json() if parent.status_code == HTTP_OK else None
+        return TicketContext(
+            title=issue["title"],
+            body=issue.get("body") or "",
+            brief=briefs[-1] if briefs else None,
+            parent_title=found["title"] if found else None,
+            parent_body=(found.get("body") or "") if found else None,
+        )
 
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
         """Make `tier` the PR's only Tier label, then write or edit its why-comment."""

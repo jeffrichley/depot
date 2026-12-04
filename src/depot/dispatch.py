@@ -30,6 +30,7 @@ from waystation import (
 )
 from waystation.results import Failure
 
+from depot.assessor import RunnerAssessor
 from depot.bar import run_bar
 from depot.config import HostConfig, RepoConfig, parse_repo_config
 from depot.forge.base import (
@@ -284,6 +285,7 @@ def run_ticket(  # noqa: PLR0913 - the injected pieces of one run
         host_name,
         host_state,
         clock,
+        host,
     )
     return attempt.settle(report)
 
@@ -301,6 +303,7 @@ class _Attempt:
     host_name: str
     host_state: HostState
     clock: Callable[[], datetime]
+    host: HostConfig  # the Assessor's model, image pin and timeouts
 
     def escalate(self, reason: str, run_id: str) -> RunReport:
         self.forge.escalate_ticket(self.repo, self.number, reason)
@@ -408,6 +411,7 @@ class _Attempt:
         """Sort the PR. If the Bar cannot run, the PR stays as it opened: T2."""
         try:
             ref = PullRequestRef(repo=pr.repo, number=pr.number)
-            return run_bar(self.forge, ref, self.number, self.config).tier
+            assessor = RunnerAssessor(self.forge, self.runner, self.host, self.number)
+            return run_bar(self.forge, ref, self.number, self.config, assessor).tier
         except ForgeError:
             return Tier.T2
