@@ -11,11 +11,13 @@ from depot.forge.base import (
     AppNotInstalledError,
     BranchConflictError,
     Claim,
+    Classification,
     FileChange,
     ForgeError,
     GateReport,
     GateStatus,
     HeadMovedError,
+    LanePR,
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
@@ -83,9 +85,14 @@ class FakeForge:
         self._diffs: dict[int, PullRequestDiff] = {}
         self._tiers: dict[int, Tier] = {}
         self._whys: dict[int, str] = {}
-        self._merging: set[int] = set()
+        self._merging: set[int] = set()  # the lane head
+        self._lane: set[int] = set()  # T0/T1: waiting for, or in, the Merge lane
         self._fail_diff: bool = False
         self._edits_on_claim: dict[tuple[str, int], dict[str, str]] = {}
+        # Merge lane (ticket #35)
+        self._queued: dict[int, tuple[datetime, int]] = {}
+        self._classified: dict[int, tuple[str, str]] = {}
+        self._update_diffs: dict[PullRequestRef, tuple[FileChange, ...]] = {}
         # Assessor (ticket #30)
         self._contexts: dict[tuple[str, int], TicketContext] = {}
 
@@ -311,10 +318,12 @@ class FakeForge:
         self._fail_diff = True
 
     def read_diff(self, pr: PullRequestRef) -> PullRequestDiff:
-        """The diff scripted for the PR."""
+        """The diff scripted for the PR, at the PR's current head."""
         if self._fail_diff:
             raise ForgeError(f"the diff of {pr.repo}#{pr.number} is too large")
-        return self._diffs[pr.number]
+        diff = self._diffs[pr.number]
+        pull = self._pulls.get(pr)
+        return diff if pull is None else diff.model_copy(update={"head_sha": pull.head})
 
     def read_claim(self, repo: str, number: int) -> Claim | None:
         """The claim recorded for the Ticket, if any."""
@@ -326,10 +335,12 @@ class FakeForge:
         self._whys[pr.number] = why
         if tier is Tier.T2:
             self._pr_escalated.add(pr.number)
+            self._lane.discard(pr.number)
             self._merging.discard(pr.number)
         else:
             self._pr_escalated.discard(pr.number)
-            self._merging.add(pr.number)
+            self._lane.add(pr.number)
+            self._queued.setdefault(pr.number, (self._clock(), len(self._queued)))
 
     def tier_of(self, pr: PullRequest) -> Tier:
         """The one Tier the PR carries."""
@@ -345,6 +356,91 @@ class FakeForge:
 
     def waits_for_merge_lane(self, pr: PullRequest) -> bool:
         """True when the PR is labelled to wait for the Merge lane."""
+        return pr.number in self._lane
+
+    # --- Merge lane (ticket #35) ---
+
+    def lane_queue(self, repo: str) -> list[LanePR]:
+        """Open T0/T1 PRs of `repo` with a Ticket in review, FIFO by why-comment time."""
+        self._require_installed(repo)
+        found: list[LanePR] = []
+        for pr in self._prs:
+            ref = PullRequestRef(repo=repo, number=pr.number)
+            pull = self._pulls.get(ref)
+            ticket = self._ticket_of_branch(pr.branch)
+            if (
+                pr.repo != repo
+                or pr.number not in self._lane
+                or pull is None
+                or pull.merged
+                or ticket is None
+                or self._issue_state(repo, ticket) is not TicketState.IN_REVIEW
+            ):
+                continue
+            found.append(
+                LanePR(
+                    ref=ref,
+                    ticket=ticket,
+                    queued_at=self._queued[pr.number][0],
+                    merging=pr.number in self._merging,
+                )
+            )
+        return sorted(found, key=lambda e: self._queued[e.ref.number])
+
+    @staticmethod
+    def _ticket_of_branch(branch: str) -> int | None:
+        head = branch.removeprefix("depot/").partition("-")[0]
+        return int(head) if branch.startswith("depot/") and head.isdigit() else None
+
+    def mark_merging(self, pr: PullRequestRef) -> None:
+        """Mark `pr` as the lane head."""
+        self._merging.add(pr.number)
+
+    def read_classification(self, pr: PullRequestRef) -> Classification | None:
+        """The Tier with the head and diff hash last recorded for it."""
+        known = self._classified.get(pr.number)
+        if known is None or pr.number not in self._tiers:
+            return None
+        return Classification(
+            tier=self._tiers[pr.number], head_sha=known[0], diff_digest=known[1]
+        )
+
+    def record_classification(
+        self, pr: PullRequestRef, head_sha: str, diff_digest: str
+    ) -> None:
+        """Record the head and diff hash the Tier holds for."""
+        if pr.number not in self._whys:
+            raise ForgeError(f"{pr.repo}#{pr.number} has no why-comment")
+        self._classified[pr.number] = (head_sha, diff_digest)
+
+    def script_update_changes_diff(
+        self, pr: PullRequestRef, *files: FileChange
+    ) -> None:
+        """Make the PR's own diff become `files` when its branch is next updated."""
+        self._update_diffs[pr] = files
+
+    def script_conflict(self, pr: PullRequestRef) -> None:
+        """Make the PR conflict with its base, so update-branch raises."""
+        self._pulls[pr].conflicts = True
+
+    def times_updated(self, pr: PullRequestRef) -> int:
+        """How many times the PR's branch was updated from its base."""
+        return self._pulls[pr].updates
+
+    def is_armed(self, pr: PullRequestRef) -> bool:
+        """True when auto-merge was ever armed on the PR."""
+        return self._pulls[pr].armed_sha is not None
+
+    def merged_prs(self, repo: str) -> list[int]:
+        """The numbers of the PRs of `repo` that merged, in order."""
+        return [
+            ref.number
+            for ref, pull in self._pulls.items()
+            if ref.repo == repo and pull.merged
+        ]
+
+    def is_lane_head(self, pr: PullRequest) -> bool:
+        """True when the PR carries the lane-head mark."""
         return pr.number in self._merging
 
     # --- Gate soundness (ticket #25) ---
@@ -409,6 +505,11 @@ class FakeForge:
             pull.head = f"{pull.head}+update{pull.updates}"
             pull.behind = False
             pull.ci = None
+            if pr in self._update_diffs:
+                old = self._diffs[pr.number]
+                self._diffs[pr.number] = old.model_copy(
+                    update={"files": self._update_diffs.pop(pr)}
+                )
         return pull.head
 
     def arm_merge(self, pr: PullRequestRef, sha: str) -> None:

@@ -331,6 +331,54 @@ def test_a_pr_can_be_stamped_with_a_tier_twice_and_its_diff_read(world: World) -
     assert world.forge.read_claim(world.repo, number) == sample_claim()
 
 
+def test_a_t0_pr_waits_in_the_lane_until_marked_head_and_t2_leaves_it(
+    world: World,
+) -> None:
+    """The lane lists T0/T1 PRs of in-review Tickets, marks one head, drops T2."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+    assert ref not in [e.ref for e in world.forge.lane_queue(world.repo)]
+
+    world.forge.set_tier(ref, Tier.T0, "docs only")
+    [waiting] = [e for e in world.forge.lane_queue(world.repo) if e.ref == ref]
+    assert (waiting.ticket, waiting.merging) == (number, False)
+
+    world.forge.mark_merging(ref)
+    [head] = [e for e in world.forge.lane_queue(world.repo) if e.ref == ref]
+    assert head.merging
+
+    world.forge.set_tier(ref, Tier.T2, "protected path")
+    assert ref not in [e.ref for e in world.forge.lane_queue(world.repo)]
+
+
+def test_a_classification_is_read_back_and_replaced_by_the_next_record(
+    world: World,
+) -> None:
+    """The head and diff hash a Tier holds for round-trip, and a re-record replaces them."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+    world.forge.set_tier(ref, Tier.T1, "cleared")
+
+    world.forge.record_classification(ref, "a" * 40, "d1")
+    world.forge.record_classification(ref, "b" * 40, "d2")
+
+    found = world.forge.read_classification(ref)
+    assert found is not None
+    assert (found.tier, found.head_sha, found.diff_digest) == (Tier.T1, "b" * 40, "d2")
+
+
 def test_listed_tickets_carry_facts_but_no_depot_state_label(world: World) -> None:
     """Every listed Ticket has a number and title, and no `depot:` label leaks out."""
     tickets = world.forge.list_tickets(world.repo)

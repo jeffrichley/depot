@@ -273,13 +273,16 @@ def run_bar(
         ticket.body_hash != claim.body_hash
         or ticket.last_comment_id != claim.last_comment_id
     )
+    diff = forge.read_diff(pr)
     decision = decide(
         pr,
-        forge.read_diff(pr),
+        diff,
         config,
         ticket_edited=edited,
         assessor=assessor or NoAssessor(),
     )
     image = claim.image_tag if claim is not None else "unknown"
     forge.set_tier(pr, decision.tier, render_why(decision, image))
+    # The Merge lane re-stamps this Tier onto a later head only if the diff is unchanged.
+    forge.record_classification(pr, diff.head_sha, diff.digest)
     return decision

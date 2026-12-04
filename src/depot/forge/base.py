@@ -6,6 +6,7 @@ verbs here, to `FakeForge` and to `GitHubForge` together; the contract suite
 (`tests/test_forge_contract.py`) keeps the two in step.
 """
 
+import hashlib
 from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
@@ -193,6 +194,36 @@ class PullRequestDiff(BaseModel):
     head_sha: str
     files: tuple[FileChange, ...] = ()
 
+    @property
+    def digest(self) -> str:
+        """A hash of the files alone, so two heads with the same own diff share it."""
+        text = "\n".join(f.model_dump_json() for f in self.files)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+
+# --- Merge lane (ticket #35): the per-repo queue of T0/T1 pull requests ---------------
+
+
+class Classification(BaseModel):
+    """What the Bar stamped on a PR: its Tier, and the head and diff it judged."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    head_sha: str
+    diff_digest: str
+
+
+class LanePR(BaseModel):
+    """One pull request waiting in a repo's Merge lane."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ref: PullRequestRef
+    ticket: int
+    queued_at: datetime  # when its why-comment was written: the lane is FIFO by this
+    merging: bool = False  # it is the lane head
+
 
 class Ticket(BaseModel):
     """The facts about one ready Ticket that the Selector orders and filters by.
@@ -356,6 +387,34 @@ class Forge(Protocol):
         Postconditions: `pr` carries exactly one Tier label; the why-comment is
         edited in place, never duplicated; T2 is escalated (needs-jeff, owner
         @-mentioned) and T0/T1 are not; T0/T1 wait for the Merge lane.
+        """
+        ...
+
+    # --- Merge lane (ticket #35) ---
+
+    def lane_queue(self, repo: str) -> list[LanePR]:
+        """The open T0/T1 PRs of `repo` whose Ticket is in review, oldest why-comment first.
+
+        T2 never appears, and neither does a PR that is closed or merged. The one
+        marked `merging` is the lane head.
+        """
+        ...
+
+    def mark_merging(self, pr: PullRequestRef) -> None:
+        """Mark `pr` as its repo's lane head; it stays marked until it merges or is T2."""
+        ...
+
+    def read_classification(self, pr: PullRequestRef) -> Classification | None:
+        """The Tier, head and diff the Bar last stamped on `pr`, or None if unstamped."""
+        ...
+
+    def record_classification(
+        self, pr: PullRequestRef, head_sha: str, diff_digest: str
+    ) -> None:
+        """Say the Tier on `pr` holds for `head_sha`, whose own diff hashes to `diff_digest`.
+
+        Raises:
+            ForgeError: `pr` has no why-comment to carry it.
         """
         ...
 
