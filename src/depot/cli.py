@@ -262,7 +262,8 @@ def run(
         typer.echo(f"refused: {error}", err=True)
         raise typer.Exit(1) from error
     if report.outcome is Outcome.PR_OPENED:
-        typer.echo(report.detail)
+        label = f" ({report.tier.value.upper()})" if report.tier else ""
+        typer.echo(f"{report.detail}{label}")
         return
     if report.outcome is Outcome.RELEASED:
         typer.echo(f"released {repo}#{number}: {report.detail}", err=True)

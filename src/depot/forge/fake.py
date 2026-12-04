@@ -11,17 +11,20 @@ from depot.forge.base import (
     AppNotInstalledError,
     BranchConflictError,
     Claim,
+    FileChange,
     ForgeError,
     GateReport,
     GateStatus,
     HeadMovedError,
     PullRequest,
+    PullRequestDiff,
     PullRequestRef,
     RunningTicket,
     Scope,
     Ticket,
     TicketDetail,
     TicketState,
+    Tier,
     Token,
 )
 
@@ -74,6 +77,14 @@ class FakeForge:
         ] = {}  # host: n, detail, open
         self._image_broken_opened: dict[str, int] = {}
         self._issue_count = 0
+        # Bar (ticket #29)
+        self._next_diff: tuple[FileChange, ...] = ()
+        self._diffs: dict[int, PullRequestDiff] = {}
+        self._tiers: dict[int, Tier] = {}
+        self._whys: dict[int, str] = {}
+        self._merging: set[int] = set()
+        self._fail_diff: bool = False
+        self._edits_on_claim: dict[tuple[str, int], dict[str, str]] = {}
 
         self._pulls: dict[PullRequestRef, _PullRequest] = {}
         self._tickets: dict[str, list[Ticket]] = {}
@@ -195,6 +206,16 @@ class FakeForge:
             raise AlreadyClaimedError(f"{repo}#{number} is {ticket.state.value}")
         self._claims[key] = claim
         self._set_state(repo, number, TicketState.RUNNING)
+        if edit := self._edits_on_claim.pop(key, None):
+            current = self._ticket(repo, number)
+            body = edit.get("body", current.body)
+            self._issues[key] = current.model_copy(
+                update={
+                    "body": body,
+                    "body_hash": hashlib.sha256(body.encode()).hexdigest(),
+                    "last_comment_id": edit.get("last_comment_id"),
+                }
+            )
 
     def find_open_pr(self, repo: str, number: int) -> PullRequest | None:
         """The open PR for the Ticket, if any."""
@@ -227,6 +248,11 @@ class FakeForge:
         self._pr_titles[pr.number] = title
         self._pr_bodies[pr.number] = body
         self._pr_escalated.add(pr.number)
+        self._tiers[pr.number] = Tier.T2
+        self._whys[pr.number] = "The Bar has not run, so this PR fails closed: T2."
+        self._diffs[pr.number] = PullRequestDiff(
+            head_sha=f"head-{pr.number}", files=self._next_diff
+        )
         self._set_state(repo, number, TicketState.IN_REVIEW)
         return pr
 
@@ -260,6 +286,60 @@ class FakeForge:
     def escalation_reason(self, repo: str, number: int) -> str | None:
         """Why the Ticket was escalated, if it was."""
         return self._ticket_escalations.get((repo, number))
+
+    # --- Bar (ticket #29) ---
+
+    def script_diff(self, *files: FileChange) -> None:
+        """Make the next PR opened carry these changed files."""
+        self._next_diff = files
+
+    def edit_ticket_after_claim(
+        self, repo: str, number: int, *, body: str = "", comment_id: str = ""
+    ) -> None:
+        """Have the Ticket edited (a new body or comment) just after it is claimed."""
+        edit = {k: v for k, v in (("body", body), ("last_comment_id", comment_id)) if v}
+        self._edits_on_claim[(repo, number)] = edit
+
+    def fail_diff_reads(self) -> None:
+        """Make reading a PR's diff fail, as GitHub does for a diff too large."""
+        self._fail_diff = True
+
+    def read_diff(self, pr: PullRequestRef) -> PullRequestDiff:
+        """The diff scripted for the PR."""
+        if self._fail_diff:
+            raise ForgeError(f"the diff of {pr.repo}#{pr.number} is too large")
+        return self._diffs[pr.number]
+
+    def read_claim(self, repo: str, number: int) -> Claim | None:
+        """The claim recorded for the Ticket, if any."""
+        return self._claims.get((repo, number))
+
+    def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
+        """Replace the PR's Tier, edit its one why-comment, set its escalation."""
+        self._tiers[pr.number] = tier
+        self._whys[pr.number] = why
+        if tier is Tier.T2:
+            self._pr_escalated.add(pr.number)
+            self._merging.discard(pr.number)
+        else:
+            self._pr_escalated.discard(pr.number)
+            self._merging.add(pr.number)
+
+    def tier_of(self, pr: PullRequest) -> Tier:
+        """The one Tier the PR carries."""
+        return self._tiers[pr.number]
+
+    def why_of(self, pr: PullRequest) -> str:
+        """The text of the PR's one why-comment."""
+        return self._whys[pr.number]
+
+    def why_comment_count(self, pr: PullRequest) -> int:
+        """How many why-comments the PR has: edits never add one."""
+        return 1 if pr.number in self._whys else 0
+
+    def waits_for_merge_lane(self, pr: PullRequest) -> bool:
+        """True when the PR is labelled to wait for the Merge lane."""
+        return pr.number in self._merging
 
     # --- Gate soundness (ticket #25) ---
 

@@ -25,17 +25,20 @@ from depot.forge.base import (
     AppNotInstalledError,
     BranchConflictError,
     Claim,
+    FileChange,
     ForgeError,
     GateReport,
     GateStatus,
     HeadMovedError,
     PullRequest,
+    PullRequestDiff,
     PullRequestRef,
     RunningTicket,
     Scope,
     Ticket,
     TicketDetail,
     TicketState,
+    Tier,
     Token,
 )
 
@@ -157,6 +160,10 @@ LABEL_IN_REVIEW = "depot:in-review"
 LABEL_NEEDS_JEFF = "depot:needs-jeff"
 LABEL_T2 = "depot:t2"
 LABEL_IMAGE_BROKEN = "depot:image-broken"
+# Bar encoding (ticket #29): one Tier label per PR, and one why-comment found by its mark.
+LABEL_MERGING = "depot:merging"
+WHY_MARK = "<!-- depot:why -->"
+TIER_LABELS = {tier: f"depot:{tier.value}" for tier in Tier}
 
 
 class GitHubForge:
@@ -534,8 +541,8 @@ class GitHubForge:
             f"/issues/{pr.number}/comments",
             f"comment on {repo}#{pr.number}",
             json={
-                "body": f"{COMMENT_MARK}\nThe Bar has not landed yet, so this PR "
-                f"fails closed: T2, for @{repo.partition('/')[0]} to review."
+                "body": f"{COMMENT_MARK}\n{WHY_MARK}\nThe Bar has not run on this PR "
+                f"yet, so it fails closed: T2, for @{repo.partition('/')[0]} to review."
             },
         )
         self._end_attempt(repo, number, LABEL_IN_REVIEW, f"PR opened: {pr.url}")
@@ -648,6 +655,79 @@ class GitHubForge:
         ).json()
         return str(created["html_url"])
 
+    # --- Bar (ticket #29) -----------------------------------------------------------
+
+    def read_diff(self, pr: PullRequestRef) -> PullRequestDiff:
+        """Read the PR's raw git diff, which alone states modes, symlinks, submodules.
+
+        GitHub refuses a diff over 20000 lines or 300 files; that is a ForgeError, so
+        the Bar fails closed.
+        """
+        token = self.write_token(pr.repo).value
+        head = self._pull(pr, token)["head"]["sha"]
+        response = self._request(
+            "GET",
+            f"/repos/{pr.repo}/pulls/{pr.number}",
+            token,
+            accept="application/vnd.github.diff",
+        )
+        _ok(response, f"read the diff of {pr.repo}#{pr.number}")
+        return PullRequestDiff(head_sha=head, files=parse_git_diff(response.text))
+
+    def read_claim(self, repo: str, number: int) -> Claim | None:
+        """The newest claim comment's JSON, whether or not its attempt has ended."""
+        for comment in reversed(self._comments(repo, number)):
+            if CLAIM_MARK in comment["body"]:
+                match = re.search(r"```json\n(.*?)\n```", comment["body"], re.DOTALL)
+                if match is not None:
+                    return Claim.model_validate_json(match.group(1))
+        return None
+
+    def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
+        """Make `tier` the PR's only Tier label, then write or edit its why-comment."""
+        wanted = {
+            TIER_LABELS[tier],
+            LABEL_NEEDS_JEFF if tier is Tier.T2 else LABEL_MERGING,
+        }
+        every = {*TIER_LABELS.values(), LABEL_NEEDS_JEFF, LABEL_MERGING}
+        for label in sorted(every - wanted):
+            self._call(
+                "DELETE",
+                pr.repo,
+                f"/issues/{pr.number}/labels/{quote(label, safe='')}",
+                f"unlabel {pr.repo}#{pr.number}",
+                ok_statuses=(404,),
+            )
+        self._call(
+            "POST",
+            pr.repo,
+            f"/issues/{pr.number}/labels",
+            f"label {pr.repo}#{pr.number}",
+            json={"labels": sorted(wanted)},
+        )
+        mention = f"@{pr.repo.partition('/')[0]} this PR needs you.\n\n"
+        body = f"{COMMENT_MARK}\n{WHY_MARK}\n{mention if tier is Tier.T2 else ''}{why}"
+        existing = next(
+            (c for c in self._comments(pr.repo, pr.number) if WHY_MARK in c["body"]),
+            None,
+        )
+        if existing is None:
+            self._call(
+                "POST",
+                pr.repo,
+                f"/issues/{pr.number}/comments",
+                f"comment on {pr.repo}#{pr.number}",
+                json={"body": body},
+            )
+        else:
+            self._call(
+                "PATCH",
+                pr.repo,
+                f"/issues/comments/{existing['id']}",
+                f"edit the why-comment on {pr.repo}#{pr.number}",
+                json={"body": body},
+            )
+
     # --- Gate soundness (ticket #25) ---------------------------------------------
 
     def _pull(self, pr: PullRequestRef, token: str) -> dict[str, Any]:
@@ -759,6 +839,70 @@ class GitHubForge:
         if response.status_code == httpx.codes.CONFLICT:
             raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
         _ok(response, f"merge {pr.repo}#{pr.number}")
+
+
+_MODE = re.compile(r"^(?:old mode|new mode|new file mode|deleted file mode) (\d+)$")
+_INDEX_MODE = re.compile(r"^index \S+\.\.\S+ (\d+)$")
+SYMLINK_MODE, SUBMODULE_MODE = "120000", "160000"
+
+
+def _unquote(path: str) -> str:
+    return path[1:-1] if path.startswith('"') and path.endswith('"') else path
+
+
+def _header_path(header: str) -> str:
+    """The path in `a/P b/P`, which is only unambiguous when both sides match."""
+    rest = _unquote(header.removeprefix("diff --git "))
+    return rest[2 : 2 + (len(rest) - 4) // 2]
+
+
+def _file_change(block: list[str]) -> FileChange:
+    path, previous = _header_path(block[0]), None
+    modes: set[str] = set()
+    mode_lines: list[str] = []
+    binary = False
+    hunks: list[str] = []
+    in_hunk = False
+    for line in block[1:]:
+        if in_hunk:
+            hunks.append(line)
+        elif line.startswith("@@"):
+            in_hunk = True
+            hunks.append(line)
+        elif line.startswith("rename from "):
+            previous = _unquote(line.removeprefix("rename from "))
+        elif line.startswith("rename to "):
+            path = _unquote(line.removeprefix("rename to "))
+        elif line.startswith(("Binary files ", "GIT binary patch")):
+            binary = True
+        elif matched := _MODE.match(line):
+            modes.add(matched.group(1))
+            if line.startswith(("old mode", "new mode")):
+                mode_lines.append(line)
+        elif matched := _INDEX_MODE.match(line):
+            modes.add(matched.group(1))
+    return FileChange(
+        path=path,
+        previous_path=previous,
+        additions=sum(1 for h in hunks if h.startswith("+")),
+        deletions=sum(1 for h in hunks if h.startswith("-")),
+        patch="\n".join(hunks),
+        binary=binary,
+        symlink=SYMLINK_MODE in modes,
+        submodule=SUBMODULE_MODE in modes,
+        mode_changed=bool(mode_lines),
+    )
+
+
+def parse_git_diff(text: str) -> tuple[FileChange, ...]:
+    """Split a raw `git diff` into one FileChange per file."""
+    blocks: list[list[str]] = []
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            blocks.append([line])
+        elif blocks:
+            blocks[-1].append(line)
+    return tuple(_file_change(block) for block in blocks)
 
 
 def _claim_comment(claim: Claim) -> str:

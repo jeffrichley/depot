@@ -158,6 +158,42 @@ class GateStatus(StrEnum):
     MERGED = "merged"
 
 
+# --- Bar (ticket #29): reading a PR's diff and stamping its Tier ---------------------
+
+
+class Tier(StrEnum):
+    """The class the Bar assigns one pull request."""
+
+    T0 = "t0"  # docs-only: auto-merge with no review
+    T1 = "t1"  # the Assessor cleared it: auto-merge
+    T2 = "t2"  # Escalation
+
+
+class FileChange(BaseModel):
+    """One file a pull request changes, with the facts the Bar's rules read."""
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    previous_path: str | None = None  # set when the file was renamed
+    additions: int = 0
+    deletions: int = 0
+    patch: str = ""  # the hunks, as unified diff text
+    binary: bool = False
+    symlink: bool = False
+    submodule: bool = False
+    mode_changed: bool = False
+
+
+class PullRequestDiff(BaseModel):
+    """A pull request's whole diff against its base, at one head commit."""
+
+    model_config = ConfigDict(frozen=True)
+
+    head_sha: str
+    files: tuple[FileChange, ...] = ()
+
+
 class Ticket(BaseModel):
     """The facts about one ready Ticket that the Selector orders and filters by.
 
@@ -247,8 +283,8 @@ class Forge(Protocol):
     ) -> PullRequest:
         """Open a PR from `branch` and move the Ticket to review.
 
-        Until the Bar lands, the PR is escalated (T2, `needs-jeff`) as it opens:
-        it fails closed.
+        The PR is escalated (T2, `needs-jeff`) as it opens, so it fails closed if the
+        Bar never runs; `set_tier` then replaces that with the Bar's verdict.
         """
         ...
 
@@ -283,6 +319,31 @@ class Forge(Protocol):
 
         Raises:
             HeadMovedError: the head is not `sha`.
+        """
+        ...
+
+    # --- Bar (ticket #29) ---
+
+    def read_diff(self, pr: PullRequestRef) -> PullRequestDiff:
+        """The whole diff of `pr` against its base.
+
+        Each file carries its binary, symlink, submodule and mode-change facts.
+
+        Raises:
+            ForgeError: The diff could not be read in full (too large, say).
+        """
+        ...
+
+    def read_claim(self, repo: str, number: int) -> Claim | None:
+        """The newest claim recorded on a Ticket, even after its attempt ended."""
+        ...
+
+    def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
+        """Stamp `pr` with `tier` and state `why` in its one why-comment.
+
+        Postconditions: `pr` carries exactly one Tier label; the why-comment is
+        edited in place, never duplicated; T2 is escalated (needs-jeff, owner
+        @-mentioned) and T0/T1 are not; T0/T1 wait for the Merge lane.
         """
         ...
 

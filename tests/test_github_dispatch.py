@@ -17,8 +17,14 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from depot.config import Credentials
-from depot.forge.base import AlreadyClaimedError, Claim, TicketState
-from depot.forge.github import GitHubForge
+from depot.forge.base import (
+    AlreadyClaimedError,
+    Claim,
+    PullRequestRef,
+    TicketState,
+    Tier,
+)
+from depot.forge.github import GitHubForge, parse_git_diff
 
 REPO = "jeffrichley/proving"
 
@@ -72,7 +78,8 @@ class FakeIssues:
             comment = self.add_comment(json.loads(request.content)["body"])
             return httpx.Response(201, json=comment)
         if path == f"/repos/{REPO}/issues/5/labels" and method == "POST":
-            self.labels += json.loads(request.content)["labels"]
+            added = json.loads(request.content)["labels"]
+            self.labels += [n for n in added if n not in self.labels]  # idempotent
             return httpx.Response(200, json=[])
         if re.fullmatch(rf"/repos/{REPO}/issues/5/labels/.+", path):
             name = path.rsplit("/", 1)[1].replace("%3A", ":")
@@ -82,6 +89,15 @@ class FakeIssues:
             gone = int(path.rsplit("/", 1)[1])
             self.comments = [c for c in self.comments if c["id"] != gone]
             return httpx.Response(204)
+        if (
+            re.fullmatch(rf"/repos/{REPO}/issues/comments/\d+", path)
+            and method == "PATCH"
+        ):
+            edited = int(path.rsplit("/", 1)[1])
+            for comment in self.comments:
+                if comment["id"] == edited:
+                    comment["body"] = json.loads(request.content)["body"]
+            return httpx.Response(200, json={})
         if path == f"/repos/{REPO}/pulls" and method == "GET":
             return httpx.Response(200, json=self.pulls)
         return httpx.Response(500, json={"message": f"unscripted {method} {path}"})
@@ -232,3 +248,92 @@ def test_a_running_ticket_with_an_unreadable_claim_is_left_out(
     issues.add_comment("<!-- depot -->\n<!-- depot:claim run=bbbb2222 -->\nno json")
 
     assert forge.running_tickets(REPO) == []
+
+
+PR = PullRequestRef(repo=REPO, number=5)
+
+
+def test_set_tier_leaves_one_tier_label_and_one_edited_why_comment(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """Re-running the Bar swaps the Tier label and edits the why-comment in place."""
+    issues.labels = ["depot:t2", "depot:needs-jeff"]
+    issues.add_comment("<!-- depot -->\n<!-- depot:why -->\nfails closed")
+
+    forge.set_tier(PR, Tier.T0, "first")
+    forge.set_tier(PR, Tier.T0, "second")
+
+    assert sorted(issues.labels) == ["depot:merging", "depot:t0"]
+    [why] = [c for c in issues.comments if "depot:why" in c["body"]]
+    assert "second" in why["body"]
+    assert len(issues.comments) == 1
+
+
+def test_a_t2_why_comment_mentions_the_owner_and_escalates(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """T2 carries needs-jeff and an @-mention; no merging label."""
+    forge.set_tier(PR, Tier.T2, "protected")
+
+    assert sorted(issues.labels) == ["depot:needs-jeff", "depot:t2"]
+    assert f"@{REPO.split('/')[0]}" in issues.comments[0]["body"]
+
+
+def test_the_claim_is_read_back_from_its_comment_after_the_attempt_ended(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """The Bar reads the claim even once an end comment has closed the attempt."""
+    forge.claim_ticket(REPO, 5, claim("bbbb2222"))
+    issues.add_comment("<!-- depot -->\n<!-- depot:end -->\nPR opened")
+
+    found = forge.read_claim(REPO, 5)
+
+    assert found is not None
+    assert found.run_id == "bbbb2222"
+
+
+RAW_DIFF = """diff --git a/src/a.py b/src/a.py
+index 111..222 100644
+--- a/src/a.py
++++ b/src/a.py
+@@ -1,2 +1,2 @@
+-old
++new  # noqa
+ same
+diff --git a/old name.md b/new name.md
+similarity index 90%
+rename from old name.md
+rename to new name.md
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/link b/link
+new file mode 120000
+index 0000000..333
+--- /dev/null
++++ b/link
+@@ -0,0 +1 @@
++target
+diff --git a/vendor/lib b/vendor/lib
+new file mode 160000
+index 0000000..444
+diff --git a/pic.png b/pic.png
+index 555..666 100644
+Binary files a/pic.png and b/pic.png differ
+"""
+
+
+def test_a_raw_git_diff_is_read_into_per_file_facts() -> None:
+    """Paths, renames, counts, modes, symlinks, submodules and binaries all come out."""
+    by_path = {c.path: c for c in parse_git_diff(RAW_DIFF)}
+
+    assert by_path["src/a.py"].additions == 1
+    assert by_path["src/a.py"].deletions == 1
+    assert "+new  # noqa" in by_path["src/a.py"].patch
+    assert by_path["new name.md"].previous_path == "old name.md"
+    assert by_path["run.sh"].mode_changed
+    assert by_path["link"].symlink
+    assert by_path["vendor/lib"].submodule
+    assert by_path["pic.png"].binary
+    assert not by_path["src/a.py"].binary
+    assert not by_path["src/a.py"].mode_changed
