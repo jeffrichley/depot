@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":semanticCommits", ":dependencyDashboard"],
+  "labels": ["dependencies"],
+  "osvVulnerabilityAlerts": true,
+  "platformAutomerge": false,
+  "vulnerabilityAlerts": { "automerge": false },
+  "customManagers": [
+    {
+      "description": "gh and just versions pinned as ARGs in the sandbox image recipe",
+      "customType": "regex",
+      "managerFilePatterns": ["/^src/depot/image/Dockerfile$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\s+ARG \\w+_VERSION=(?<currentValue>\\S+)"
+      ],
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Base image digest, uv, gh and just: one PR for minor, patch and digest bumps",
+      "matchFileNames": ["src/depot/image/Dockerfile"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin"],
+      "groupName": "sandbox image pieces",
+      "automerge": false
+    },
+    {
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    }
+  ]
+}
