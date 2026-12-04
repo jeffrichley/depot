@@ -268,7 +268,7 @@ def test_set_tier_leaves_one_tier_label_and_one_edited_why_comment(
     forge.set_tier(PR, Tier.T0, "first")
     forge.set_tier(PR, Tier.T0, "second")
 
-    assert sorted(issues.labels) == ["depot:merging", "depot:t0"]
+    assert sorted(issues.labels) == ["depot:t0"]
     [why] = [c for c in issues.comments if "depot:why" in c["body"]]
     assert "second" in why["body"]
     assert len(issues.comments) == 1

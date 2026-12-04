@@ -41,7 +41,7 @@ if args[0] == "build":
     if ref not in images:
         images[ref] = {
             "Id": f"sha256:{len(images) + 1:064x}",
-            "Created": f"2026-01-01T00:00:{len(calls):02d}Z",
+            "Created": f"2026-01-01T00:{len(calls) // 60:02d}:{len(calls) % 60:02d}Z",
             "Config": {
                 "Labels": {
                     "depot.claude-code-version": build_args.get(
@@ -52,6 +52,9 @@ if args[0] == "build":
             },
         }
         save("images.json", images)
+elif args[0] == "tag":
+    images[args[2]] = images[args[1]]
+    save("images.json", images)
 elif args[:2] == ["image", "ls"]:
     for ref in images:
         print(ref)
@@ -61,6 +64,8 @@ elif args[:2] == ["image", "inspect"]:
             sys.exit(f"Error: No such image: {ref}")
         print(json.dumps({"RepoTags": [ref], **images[ref]}))
 elif args[:2] == ["image", "rm"]:
+    if args[2] in load("scenario.json", {}).get("busy", []):
+        sys.exit(f"Error: image {args[2]} is being used by a running container")
     images.pop(args[2], None)
     save("images.json", images)
 elif args[0] == "run":

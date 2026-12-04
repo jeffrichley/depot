@@ -6,6 +6,7 @@ verbs here, to `FakeForge` and to `GitHubForge` together; the contract suite
 (`tests/test_forge_contract.py`) keeps the two in step.
 """
 
+import hashlib
 from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
@@ -193,6 +194,36 @@ class PullRequestDiff(BaseModel):
     head_sha: str
     files: tuple[FileChange, ...] = ()
 
+    @property
+    def digest(self) -> str:
+        """A hash of the files alone, so two heads with the same own diff share it."""
+        text = "\n".join(f.model_dump_json() for f in self.files)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+
+# --- Merge lane (ticket #35): the per-repo queue of T0/T1 pull requests ---------------
+
+
+class Classification(BaseModel):
+    """What the Bar stamped on a PR: its Tier, and the head and diff it judged."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    head_sha: str
+    diff_digest: str
+
+
+class LanePR(BaseModel):
+    """One pull request waiting in a repo's Merge lane."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ref: PullRequestRef
+    ticket: int
+    queued_at: datetime  # when its why-comment was written: the lane is FIFO by this
+    merging: bool = False  # it is the lane head
+
 
 class Ticket(BaseModel):
     """The facts about one ready Ticket that the Selector orders and filters by.
@@ -217,6 +248,57 @@ class Ticket(BaseModel):
     parent_has_work: bool = False
     # How many open Tickets finishing this one would unblock.
     unblocks: int = 0
+
+
+# --- Revert counter (ticket #37): reverts, incidents and the counts `status` shows ---
+
+
+class DetectedRevert(BaseModel):
+    """A merged Depot PR that a later change undid, as the Forge found it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    original: PullRequestRef
+    revert_url: str  # the revert commit or the Revert-button PR
+    marked: bool  # the original already carries the Revert mark
+
+
+class TierCounts(BaseModel):
+    """What happened to the Depot PRs of one Tier merged in a window.
+
+    `struck` counts a PR once however many marks it has: reverted, incident or both.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    merged: int = 0
+    reverts: int = 0
+    incidents: int = 0
+    # T2 PRs Jeff merged with no commits after the Escalation.
+    over_escalation: int = 0
+    resolved_merged: int = 0  # merged after a Resolver run
+    resolved_struck: int = 0
+    clean_merged: int = 0  # merged with no Resolver run
+    clean_struck: int = 0
+
+
+class RepoCounts(BaseModel):
+    """The per-Tier figures `depot status` shows and the Pause tripwire reads."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    window_days: int
+    by_tier: Mapping[Tier, TierCounts]
+
+    @property
+    def auto_merged_strikes(self) -> int:
+        """Reverts plus incidents on T0 and T1 PRs: what a Pause counts."""
+        return sum(
+            counts.reverts + counts.incidents
+            for tier, counts in self.by_tier.items()
+            if tier is not Tier.T2
+        )
 
 
 class TicketContext(BaseModel):
@@ -359,6 +441,34 @@ class Forge(Protocol):
         """
         ...
 
+    # --- Merge lane (ticket #35) ---
+
+    def lane_queue(self, repo: str) -> list[LanePR]:
+        """The open T0/T1 PRs of `repo` whose Ticket is in review, oldest why-comment first.
+
+        T2 never appears, and neither does a PR that is closed or merged. The one
+        marked `merging` is the lane head.
+        """
+        ...
+
+    def mark_merging(self, pr: PullRequestRef) -> None:
+        """Mark `pr` as its repo's lane head; it stays marked until it merges or is T2."""
+        ...
+
+    def read_classification(self, pr: PullRequestRef) -> Classification | None:
+        """The Tier, head and diff the Bar last stamped on `pr`, or None if unstamped."""
+        ...
+
+    def record_classification(
+        self, pr: PullRequestRef, head_sha: str, diff_digest: str
+    ) -> None:
+        """Say the Tier on `pr` holds for `head_sha`, whose own diff hashes to `diff_digest`.
+
+        Raises:
+            ForgeError: `pr` has no why-comment to carry it.
+        """
+        ...
+
     # --- Assessor (ticket #30) ---
 
     def read_ticket_context(self, repo: str, number: int) -> TicketContext:
@@ -412,4 +522,31 @@ class Forge(Protocol):
 
     def move_to_review(self, repo: str, number: int) -> None:
         """End a Ticket's attempt as in review, because its PR is already open."""
+        ...
+
+    # --- Revert counter (ticket #37) ---
+
+    def find_reverts(self, repo: str, since: datetime) -> list[DetectedRevert]:
+        """Depot PRs merged to the default branch that a change since `since` reverted.
+
+        Finds both git reverts (`This reverts commit <sha>`) and Revert-button PRs
+        (`Reverts owner/repo#N`), and keeps only Depot PRs. A hand mark is not a
+        detection: it is already on the PR.
+        """
+        ...
+
+    def mark_reverted(self, pr: PullRequestRef, revert_url: str) -> None:
+        """Mark `pr` reverted: the label, and one comment linking the revert.
+
+        Postcondition: marking twice leaves one mark and one comment, and the owner is
+        @-mentioned once.
+        """
+        ...
+
+    def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
+        """Per-Tier counts of Depot PRs merged since `since`, from GitHub alone.
+
+        A PR counts as reverted when marked (by Depot or by Jeff) and as an incident
+        when it, or an issue linking it, carries the Incident mark.
+        """
         ...

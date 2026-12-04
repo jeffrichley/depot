@@ -11,14 +11,18 @@ from depot.forge.base import (
     AppNotInstalledError,
     BranchConflictError,
     Claim,
+    Classification,
+    DetectedRevert,
     FileChange,
     ForgeError,
     GateReport,
     GateStatus,
     HeadMovedError,
+    LanePR,
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
+    RepoCounts,
     RunningTicket,
     Scope,
     Ticket,
@@ -26,6 +30,7 @@ from depot.forge.base import (
     TicketDetail,
     TicketState,
     Tier,
+    TierCounts,
     Token,
 )
 
@@ -50,6 +55,22 @@ class _PullRequest:
     armed_sha: str | None = None
     merged: bool = False
     updates: int = 0
+
+
+@dataclass
+class _Merged:
+    """One merged pull request and what happened to it (ticket #37)."""
+
+    tier: Tier
+    depot: bool
+    merged_at: datetime
+    resolved: bool
+    commits_after_escalation: bool
+    revert_url: str | None = None  # a revert Depot has not yet been told of
+    reverted_at: datetime | None = None
+    reverted: bool = False  # the Revert mark: Depot's or Jeff's
+    incident: bool = False
+    mark_comments: int = 0
 
 
 class FakeForge:
@@ -83,11 +104,19 @@ class FakeForge:
         self._diffs: dict[int, PullRequestDiff] = {}
         self._tiers: dict[int, Tier] = {}
         self._whys: dict[int, str] = {}
-        self._merging: set[int] = set()
+        self._merging: set[int] = set()  # the lane head
+        self._lane: set[int] = set()  # T0/T1: waiting for, or in, the Merge lane
         self._fail_diff: bool = False
         self._edits_on_claim: dict[tuple[str, int], dict[str, str]] = {}
+        # Merge lane (ticket #35)
+        self._queued: dict[int, tuple[datetime, int]] = {}
+        self._classified: dict[int, tuple[str, str]] = {}
+        self._update_diffs: dict[PullRequestRef, tuple[FileChange, ...]] = {}
         # Assessor (ticket #30)
         self._contexts: dict[tuple[str, int], TicketContext] = {}
+
+        # Revert counter (ticket #37)
+        self._merged: dict[PullRequestRef, _Merged] = {}
 
         self._pulls: dict[PullRequestRef, _PullRequest] = {}
         self._tickets: dict[str, list[Ticket]] = {}
@@ -311,10 +340,12 @@ class FakeForge:
         self._fail_diff = True
 
     def read_diff(self, pr: PullRequestRef) -> PullRequestDiff:
-        """The diff scripted for the PR."""
+        """The diff scripted for the PR, at the PR's current head."""
         if self._fail_diff:
             raise ForgeError(f"the diff of {pr.repo}#{pr.number} is too large")
-        return self._diffs[pr.number]
+        diff = self._diffs[pr.number]
+        pull = self._pulls.get(pr)
+        return diff if pull is None else diff.model_copy(update={"head_sha": pull.head})
 
     def read_claim(self, repo: str, number: int) -> Claim | None:
         """The claim recorded for the Ticket, if any."""
@@ -326,10 +357,12 @@ class FakeForge:
         self._whys[pr.number] = why
         if tier is Tier.T2:
             self._pr_escalated.add(pr.number)
+            self._lane.discard(pr.number)
             self._merging.discard(pr.number)
         else:
             self._pr_escalated.discard(pr.number)
-            self._merging.add(pr.number)
+            self._lane.add(pr.number)
+            self._queued.setdefault(pr.number, (self._clock(), len(self._queued)))
 
     def tier_of(self, pr: PullRequest) -> Tier:
         """The one Tier the PR carries."""
@@ -345,6 +378,91 @@ class FakeForge:
 
     def waits_for_merge_lane(self, pr: PullRequest) -> bool:
         """True when the PR is labelled to wait for the Merge lane."""
+        return pr.number in self._lane
+
+    # --- Merge lane (ticket #35) ---
+
+    def lane_queue(self, repo: str) -> list[LanePR]:
+        """Open T0/T1 PRs of `repo` with a Ticket in review, FIFO by why-comment time."""
+        self._require_installed(repo)
+        found: list[LanePR] = []
+        for pr in self._prs:
+            ref = PullRequestRef(repo=repo, number=pr.number)
+            pull = self._pulls.get(ref)
+            ticket = self._ticket_of_branch(pr.branch)
+            if (
+                pr.repo != repo
+                or pr.number not in self._lane
+                or pull is None
+                or pull.merged
+                or ticket is None
+                or self._issue_state(repo, ticket) is not TicketState.IN_REVIEW
+            ):
+                continue
+            found.append(
+                LanePR(
+                    ref=ref,
+                    ticket=ticket,
+                    queued_at=self._queued[pr.number][0],
+                    merging=pr.number in self._merging,
+                )
+            )
+        return sorted(found, key=lambda e: self._queued[e.ref.number])
+
+    @staticmethod
+    def _ticket_of_branch(branch: str) -> int | None:
+        head = branch.removeprefix("depot/").partition("-")[0]
+        return int(head) if branch.startswith("depot/") and head.isdigit() else None
+
+    def mark_merging(self, pr: PullRequestRef) -> None:
+        """Mark `pr` as the lane head."""
+        self._merging.add(pr.number)
+
+    def read_classification(self, pr: PullRequestRef) -> Classification | None:
+        """The Tier with the head and diff hash last recorded for it."""
+        known = self._classified.get(pr.number)
+        if known is None or pr.number not in self._tiers:
+            return None
+        return Classification(
+            tier=self._tiers[pr.number], head_sha=known[0], diff_digest=known[1]
+        )
+
+    def record_classification(
+        self, pr: PullRequestRef, head_sha: str, diff_digest: str
+    ) -> None:
+        """Record the head and diff hash the Tier holds for."""
+        if pr.number not in self._whys:
+            raise ForgeError(f"{pr.repo}#{pr.number} has no why-comment")
+        self._classified[pr.number] = (head_sha, diff_digest)
+
+    def script_update_changes_diff(
+        self, pr: PullRequestRef, *files: FileChange
+    ) -> None:
+        """Make the PR's own diff become `files` when its branch is next updated."""
+        self._update_diffs[pr] = files
+
+    def script_conflict(self, pr: PullRequestRef) -> None:
+        """Make the PR conflict with its base, so update-branch raises."""
+        self._pulls[pr].conflicts = True
+
+    def times_updated(self, pr: PullRequestRef) -> int:
+        """How many times the PR's branch was updated from its base."""
+        return self._pulls[pr].updates
+
+    def is_armed(self, pr: PullRequestRef) -> bool:
+        """True when auto-merge was ever armed on the PR."""
+        return self._pulls[pr].armed_sha is not None
+
+    def merged_prs(self, repo: str) -> list[int]:
+        """The numbers of the PRs of `repo` that merged, in order."""
+        return [
+            ref.number
+            for ref, pull in self._pulls.items()
+            if ref.repo == repo and pull.merged
+        ]
+
+    def is_lane_head(self, pr: PullRequest) -> bool:
+        """True when the PR carries the lane-head mark."""
         return pr.number in self._merging
 
     # --- Gate soundness (ticket #25) ---
@@ -409,6 +527,11 @@ class FakeForge:
             pull.head = f"{pull.head}+update{pull.updates}"
             pull.behind = False
             pull.ci = None
+            if pr in self._update_diffs:
+                old = self._diffs[pr.number]
+                self._diffs[pr.number] = old.model_copy(
+                    update={"files": self._update_diffs.pop(pr)}
+                )
         return pull.head
 
     def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
@@ -581,3 +704,100 @@ class FakeForge:
     def remove_needs_jeff(self, repo: str, number: int) -> None:
         """Jeff removes `depot:needs-jeff` from a Ticket: it is back in line."""
         self._set_state(repo, number, TicketState.UNCLAIMED)
+
+    # --- Revert counter (ticket #37) ---
+
+    def add_merged_pr(  # noqa: PLR0913 - one keyword per fact a test may set
+        self,
+        repo: str,
+        number: int,
+        *,
+        tier: Tier = Tier.T1,
+        depot: bool = True,
+        merged_at: datetime | None = None,
+        resolved: bool = False,
+        commits_after_escalation: bool = False,
+    ) -> PullRequestRef:
+        """Put a merged PR on `repo`; `depot=False` is one Depot did not open."""
+        self._require_installed(repo)
+        ref = PullRequestRef(repo=repo, number=number)
+        self._merged[ref] = _Merged(
+            tier, depot, merged_at or self._clock(), resolved, commits_after_escalation
+        )
+        return ref
+
+    def revert(
+        self, pr: PullRequestRef, url: str, *, at: datetime | None = None
+    ) -> None:
+        """A later change on the default branch reverts `pr` (a commit or a button PR)."""
+        self._merged[pr].revert_url = url
+        self._merged[pr].reverted_at = at or self._clock()
+
+    def mark_reverted_by_hand(self, pr: PullRequestRef) -> None:
+        """Jeff puts the Revert label on `pr`, for a fix-forward Depot cannot see."""
+        self._merged[pr].reverted = True
+
+    def mark_incident(self, pr: PullRequestRef) -> None:
+        """Jeff marks `pr` an Incident, on the PR or on an issue linking it."""
+        self._merged[pr].incident = True
+
+    def is_marked_reverted(self, pr: PullRequestRef) -> bool:
+        """True when `pr` carries the Revert mark."""
+        return self._merged[pr].reverted
+
+    def revert_comments(self, pr: PullRequestRef) -> int:
+        """How many revert comments Depot wrote on `pr`."""
+        return self._merged[pr].mark_comments
+
+    def find_reverts(self, repo: str, since: datetime) -> list[DetectedRevert]:
+        """Reverted Depot PRs of `repo` merged since `since`."""
+        self._require_installed(repo)
+        return [
+            DetectedRevert(
+                original=ref, revert_url=merged.revert_url, marked=merged.reverted
+            )
+            for ref, merged in self._merged.items()
+            if ref.repo == repo
+            and merged.depot
+            and merged.revert_url is not None
+            and merged.reverted_at is not None
+            and merged.reverted_at >= since
+        ]
+
+    def mark_reverted(self, pr: PullRequestRef, revert_url: str) -> None:
+        """Label `pr` reverted and comment once."""
+        merged = self._merged[pr]
+        if not merged.reverted:
+            merged.revert_url = revert_url
+            merged.reverted = True
+            merged.mark_comments += 1
+
+    def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
+        """Count the Depot PRs of `repo` merged since `since`, per Tier."""
+        self._require_installed(repo)
+        by_tier: dict[Tier, TierCounts] = {}
+        for tier in Tier:
+            mine = [
+                m
+                for ref, m in self._merged.items()
+                if ref.repo == repo
+                and m.depot
+                and m.tier is tier
+                and m.merged_at >= since
+            ]
+            struck = [m for m in mine if m.reverted or m.incident]
+            by_tier[tier] = TierCounts(
+                merged=len(mine),
+                reverts=sum(m.reverted for m in mine),
+                incidents=sum(m.incident for m in mine),
+                over_escalation=sum(
+                    tier is Tier.T2 and not m.commits_after_escalation for m in mine
+                ),
+                resolved_merged=sum(m.resolved for m in mine),
+                resolved_struck=sum(m.resolved for m in struck),
+                clean_merged=sum(not m.resolved for m in mine),
+                clean_struck=sum(not m.resolved for m in struck),
+            )
+        return RepoCounts(
+            repo=repo, window_days=(self._clock() - since).days, by_tier=by_tier
+        )

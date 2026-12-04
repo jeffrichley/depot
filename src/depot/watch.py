@@ -1,14 +1,15 @@
 """`depot watch`: the daemon loop over the same run path as `depot run`.
 
 One `Daemon` per host, held by a lockfile. Each `poll` re-reads the host config, then
-runs its **steps** in order. The first step, `claim_step`, selects Tickets and hands
+runs its **steps** in order. The first two are `lane_step` (the Merge lane) and `claim_step`, which selects Tickets and hands
 each to `run_ticket` on a worker thread, the very function `depot run` calls, so
 claim, guard, failure handling and the PR are never forked.
 
 Later work plugs into the loop without touching it:
 
-- a **step** is `Callable[[PollContext], None]`; the Merge lane, the Revert scan and the
-  daily image refresh each become one, added to `Daemon.steps`;
+- a **step** is `Callable[[PollContext], None]`; the Merge lane (`lane_step`, run before
+  `claim_step` so its head takes the next free slot ahead of new Tickets), the Revert
+  scan and the daily image refresh each become one, added to `Daemon.steps`;
 - a **wake** is what the daemon sleeps on between polls; a webhook receiver triggers it
   to poll at once, and the interval stays the fallback.
 """
@@ -20,20 +21,23 @@ import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import Protocol, Self
 
+from depot import image as sandbox_image
 from depot.config import ConfigError, HostConfig
 from depot.dispatch import RunRefusedError, claiming_stopped, run_ticket
 from depot.forge.base import (
     Forge,
     ForgeError,
+    LanePR,
     RunningTicket,
     TicketState,
 )
 from depot.hoststate import HostState
+from depot.lane import ConflictHandler, MergeLane, escalate_conflict
 from depot.runner.base import Runner, RunnerError
 from depot.selector import build_plan
 
@@ -158,7 +162,7 @@ class Daemon:
         wake: Wake | None = None,
         steps: Sequence[PollStep] | None = None,
     ) -> None:
-        """Wire the daemon; `steps` defaults to just `claim_step`."""
+        """Wire the daemon; `steps` defaults to `lane_step`, then `claim_step`."""
         self._load_host = load_host
         self._forge = forge
         self._runner = runner
@@ -170,7 +174,12 @@ class Daemon:
         self._lock = threading.Lock()
         self._inflight: dict[tuple[str, int], Future[None]] = {}
         self._recovered = False
-        self.steps: list[PollStep] = [self.claim_step] if steps is None else list(steps)
+        # Merge lane (ticket #35): at most one advance per repo at a time.
+        self._lane_busy: dict[str, Future[None]] = {}
+        self.on_conflict: ConflictHandler = escalate_conflict  # ticket #36 swaps this
+        self.steps: list[PollStep] = (
+            [self.lane_step, self.claim_step] if steps is None else list(steps)
+        )
 
     # --- The loop ---
 
@@ -223,7 +232,7 @@ class Daemon:
     def wait_idle(self) -> None:
         """Block until every dispatched run has finished."""
         with self._lock:
-            pending = list(self._inflight.values())
+            pending = [*self._inflight.values(), *self._lane_busy.values()]
         for future in pending:
             future.exception()
 
@@ -339,8 +348,14 @@ class Daemon:
         return workable
 
     def _free_slots(self, ctx: PollContext) -> int:
-        """Slots left: GitHub's running count plus runs dispatched but not yet claimed."""
+        """Slots left: running Tickets, runs dispatched but not yet claimed, lane heads."""
         running = sum(ctx.forge.count_running(r) for r in ctx.host.repos)
+        heads = sum(
+            1
+            for repo in ctx.host.repos
+            for entry in ctx.forge.lane_queue(repo)
+            if entry.merging
+        )
         with self._lock:
             held = list(self._inflight)
         unclaimed = sum(
@@ -348,7 +363,7 @@ class Daemon:
             for repo, number in held
             if ctx.forge.get_ticket(repo, number).state is TicketState.UNCLAIMED
         )
-        return max(ctx.host.max_concurrency - running - unclaimed, 0)
+        return max(ctx.host.max_concurrency - running - unclaimed - heads, 0)
 
     def _dispatch(self, ctx: PollContext, repo: str, number: int) -> None:
         future = self._executor.submit(self._run, ctx, repo, number)
@@ -383,3 +398,124 @@ class Daemon:
             log.exception("run of %s#%s crashed", repo, number)
         else:
             log.info("%s#%s: %s: %s", repo, number, report.outcome.value, report.detail)
+
+    # --- The Merge lane step (ticket #35) ---
+
+    def lane_step(self, ctx: PollContext) -> None:
+        """Give each repo's lane a head and advance it, ahead of new Tickets.
+
+        A lane head holds a concurrency slot. A repo with a waiting PR and no head
+        promotes its oldest only when a slot is free; this step runs before
+        `claim_step`, so the slot goes to the lane first. Only repos with a sound Gate
+        are touched: arming on an unsound one would defeat it.
+        """
+        for repo in self._workable_repos(ctx):
+            try:
+                queue = ctx.forge.lane_queue(repo)
+                head = next((e for e in queue if e.merging), None)
+                if head is None and queue:
+                    if self._free_slots(ctx) < 1:
+                        continue
+                    head = queue[0]
+                    ctx.forge.mark_merging(head.ref)
+            except ForgeError as error:
+                log.error("cannot read the Merge lane of %s: %s", repo, error)
+                continue
+            if head is not None:
+                self._advance_lane(ctx, head)
+
+    def _advance_lane(self, ctx: PollContext, head: LanePR) -> None:
+        repo = head.ref.repo
+        with self._lock:
+            if repo in self._lane_busy:
+                return
+        future = self._executor.submit(self._lane_run, ctx, head)
+        with self._lock:
+            if not future.done():
+                self._lane_busy[repo] = future
+        future.add_done_callback(lambda _f: self._lane_done(repo))
+
+    def _lane_done(self, repo: str) -> None:
+        with self._lock:
+            self._lane_busy.pop(repo, None)
+
+    def _lane_run(self, ctx: PollContext, head: LanePR) -> None:
+        lane = MergeLane(ctx.forge, ctx.runner, ctx.host, self.on_conflict)
+        try:
+            lane.advance(head)
+        except Exception:
+            log.exception(
+                "Merge lane step on %s#%s failed", head.ref.repo, head.ref.number
+            )
+
+
+# --- The image refresh step (ticket #40) -----------------------------------------------
+
+
+class ImageRefresh:
+    """A poll step: once a day, build a newer sandbox image off the run path.
+
+    It asks for the newest Claude Code and Pocock plugin; when either is newer than the
+    newest image on this host, the build and its smoke check run on a background thread,
+    so polls and runs carry on. The new image takes its tag only after the smoke check
+    passes (see `image.build_image`), so new claims switch over then and not before; runs
+    already going finish on the image they started with. A failed build or check keeps the
+    old image and logs, with no Escalation. `image_pin` in the host config turns it off.
+    """
+
+    def __init__(
+        self,
+        *,
+        every: timedelta = timedelta(days=1),
+        spawn: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        """Set how often to look, and how to run the build (a thread unless injected)."""
+        self._every = every
+        self._spawn = spawn or self._start_thread
+        self._last_checked: datetime | None = None
+        self._busy = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def __call__(self, ctx: PollContext) -> None:
+        """Start a refresh when one is due and none is running."""
+        if ctx.host.image_pin is not None:
+            return
+        now = ctx.clock()
+        due = self._last_checked is None or now - self._last_checked >= self._every
+        if not due or not self._busy.acquire(blocking=False):
+            return
+        self._last_checked = now
+        self._spawn(self._refresh)
+
+    def join(self) -> None:
+        """Block until a refresh started on a thread has finished."""
+        if self._thread is not None:
+            self._thread.join()
+
+    def _start_thread(self, job: Callable[[], None]) -> None:
+        self._thread = threading.Thread(target=job, name="depot-image", daemon=True)
+        self._thread.start()
+
+    def _refresh(self) -> None:
+        try:
+            sandbox_image.prepare_docker_env()
+            claude = sandbox_image.latest_claude_code_version()
+            plugin = sandbox_image.latest_plugin_version()
+            images = sandbox_image.list_images()
+            if images and (images[0].claude_code_version, images[0].plugin_version) == (
+                claude,
+                plugin,
+            ):
+                log.info("sandbox image is current (Claude Code %s)", claude)
+                return
+            log.info(
+                "newer Claude Code or plugin found (%s, %s): building a new image",
+                claude,
+                plugin,
+            )
+            result = sandbox_image.build_image(claude, plugin)
+            log.info("new claims use sandbox image %s", result.image.tag)
+        except Exception:
+            log.exception("image refresh failed; keeping the current sandbox image")
+        finally:
+            self._busy.release()

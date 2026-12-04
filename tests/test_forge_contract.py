@@ -8,7 +8,7 @@ the PR gate runs the fake leg alone, so the fake cannot drift from the real adap
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -19,6 +19,7 @@ from depot.forge.base import (
     Claim,
     Forge,
     PullRequestRef,
+    RepoCounts,
     Scope,
     TicketState,
     Tier,
@@ -43,6 +44,13 @@ class World:
     # Run failure handling: what Jeff does by hand on GitHub.
     close_issue: Callable[[str], None] | None = None  # close an issue by its URL
     clear_escalation: Callable[[int], None] | None = None  # remove needs-jeff
+    # Revert counter: PRs already merged, and what happens to them afterwards.
+    merged_depot_pr: Callable[[], PullRequestRef] | None = None
+    merged_other_pr: Callable[[], PullRequestRef] | None = None  # not a Depot PR
+    revert: Callable[[PullRequestRef, str], None] | None = None  # "commit" or "button"
+    hand_mark: Callable[[PullRequestRef, str], None] | None = (
+        None  # "reverted"/"incident"
+    )
 
 
 def fake_world(clock: Callable[[], datetime]) -> World:
@@ -69,6 +77,20 @@ def fake_world(clock: Callable[[], datetime]) -> World:
         close_issue=forge.close_issue,
         clear_escalation=lambda number: forge.remove_needs_jeff(
             "jeffrichley/ok", number
+        ),
+        merged_depot_pr=lambda: forge.add_merged_pr(
+            "jeffrichley/ok", next(counter) + 5000
+        ),
+        merged_other_pr=lambda: forge.add_merged_pr(
+            "jeffrichley/ok", next(counter) + 5000, depot=False
+        ),
+        revert=lambda pr, _kind: forge.revert(
+            pr, f"https://fake.example/revert/{pr.number}"
+        ),
+        hand_mark=lambda pr, kind: (
+            forge.mark_reverted_by_hand(pr)
+            if kind == "reverted"
+            else forge.mark_incident(pr)
         ),
     )
 
@@ -129,6 +151,77 @@ def github_clear_escalation(forge: GitHubForge, repo: str, number: int) -> None:
     ).raise_for_status()
 
 
+def github_merged_pr(
+    forge: GitHubForge,
+    repo: str,
+    branch: str,
+    title: str,
+    body: str = "",
+    message: str = "",
+) -> PullRequestRef:
+    """Open a PR from a new `branch` with one commit and squash-merge it (live leg only)."""
+    token = forge.write_token(repo).value
+    base = forge._request("GET", f"/repos/{repo}", token).json()["default_branch"]  # noqa: SLF001
+    sha = forge._request("GET", f"/repos/{repo}/git/ref/heads/{base}", token)  # noqa: SLF001
+    forge._request(  # noqa: SLF001
+        "POST",
+        f"/repos/{repo}/git/refs",
+        token,
+        json={"ref": f"refs/heads/{branch}", "sha": sha.json()["object"]["sha"]},
+    ).raise_for_status()
+    forge._request(  # noqa: SLF001
+        "PUT",
+        f"/repos/{repo}/contents/contract-{branch.replace('/', '-')}.txt",
+        token,
+        json={"message": message or title, "content": "aGk=", "branch": branch},
+    ).raise_for_status()
+    pull = forge._request(  # noqa: SLF001
+        "POST",
+        f"/repos/{repo}/pulls",
+        token,
+        json={"title": title, "head": branch, "base": base, "body": body},
+    )
+    pull.raise_for_status()
+    number = int(pull.json()["number"])
+    forge._request(  # noqa: SLF001
+        "PUT",
+        f"/repos/{repo}/pulls/{number}/merge",
+        token,
+        json={"merge_method": "squash"},
+    ).raise_for_status()
+    return PullRequestRef(repo=repo, number=number)
+
+
+def github_revert(forge: GitHubForge, pr: PullRequestRef, kind: str) -> None:
+    """Revert `pr` by a git revert commit or a Revert-button PR (live leg only)."""
+    token = forge.write_token(pr.repo).value
+    merge = forge._request("GET", f"/repos/{pr.repo}/pulls/{pr.number}", token).json()  # noqa: SLF001
+    branch = f"revert/{pr.number}-{kind}-{os.urandom(3).hex()}"
+    if kind == "commit":
+        message = f"Revert change\n\nThis reverts commit {merge['merge_commit_sha']}."
+        github_merged_pr(
+            forge, pr.repo, branch, "Undo a contract change", message=message
+        )
+    else:
+        github_merged_pr(
+            forge,
+            pr.repo,
+            branch,
+            f'Revert "{merge["title"]}"',
+            body=f"Reverts {pr.repo}#{pr.number}",
+        )
+
+
+def github_hand_mark(forge: GitHubForge, pr: PullRequestRef, kind: str) -> None:
+    """Put `depot:reverted` or `depot:incident` on `pr` as Jeff would (live leg only)."""
+    forge._request(  # noqa: SLF001
+        "POST",
+        f"/repos/{pr.repo}/issues/{pr.number}/labels",
+        forge.write_token(pr.repo).value,
+        json={"labels": [f"depot:{kind}"]},
+    ).raise_for_status()
+
+
 def github_world(clock: Callable[[], datetime]) -> World:
     if os.environ.get("DEPOT_CONTRACT") != "1":
         pytest.skip("GitHub leg runs under `just contract` only")
@@ -144,6 +237,14 @@ def github_world(clock: Callable[[], datetime]) -> World:
         new_branch=lambda number: github_new_branch(forge, repo, number),
         close_issue=lambda url: github_close_issue(forge, url),
         clear_escalation=lambda number: github_clear_escalation(forge, repo, number),
+        merged_depot_pr=lambda: github_merged_pr(
+            forge, repo, f"depot/0-{os.urandom(4).hex()}", "feat: a contract change"
+        ),
+        merged_other_pr=lambda: github_merged_pr(
+            forge, repo, f"feature/{os.urandom(4).hex()}", "feat: not Depot's"
+        ),
+        revert=lambda pr, kind: github_revert(forge, pr, kind),
+        hand_mark=lambda pr, kind: github_hand_mark(forge, pr, kind),
     )
 
 
@@ -331,6 +432,54 @@ def test_a_pr_can_be_stamped_with_a_tier_twice_and_its_diff_read(world: World) -
     assert world.forge.read_claim(world.repo, number) == sample_claim()
 
 
+def test_a_t0_pr_waits_in_the_lane_until_marked_head_and_t2_leaves_it(
+    world: World,
+) -> None:
+    """The lane lists T0/T1 PRs of in-review Tickets, marks one head, drops T2."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+    assert ref not in [e.ref for e in world.forge.lane_queue(world.repo)]
+
+    world.forge.set_tier(ref, Tier.T0, "docs only")
+    [waiting] = [e for e in world.forge.lane_queue(world.repo) if e.ref == ref]
+    assert (waiting.ticket, waiting.merging) == (number, False)
+
+    world.forge.mark_merging(ref)
+    [head] = [e for e in world.forge.lane_queue(world.repo) if e.ref == ref]
+    assert head.merging
+
+    world.forge.set_tier(ref, Tier.T2, "protected path")
+    assert ref not in [e.ref for e in world.forge.lane_queue(world.repo)]
+
+
+def test_a_classification_is_read_back_and_replaced_by_the_next_record(
+    world: World,
+) -> None:
+    """The head and diff hash a Tier holds for round-trip, and a re-record replaces them."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+    world.forge.set_tier(ref, Tier.T1, "cleared")
+
+    world.forge.record_classification(ref, "a" * 40, "d1")
+    world.forge.record_classification(ref, "b" * 40, "d2")
+
+    found = world.forge.read_classification(ref)
+    assert found is not None
+    assert (found.tier, found.head_sha, found.diff_digest) == (Tier.T1, "b" * 40, "d2")
+
+
 def test_listed_tickets_carry_facts_but_no_depot_state_label(world: World) -> None:
     """Every listed Ticket has a number and title, and no `depot:` label leaks out."""
     tickets = world.forge.list_tickets(world.repo)
@@ -435,3 +584,109 @@ def test_moving_a_running_ticket_to_review_ends_its_attempt(world: World) -> Non
 
     assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
     assert world.forge.count_running(world.repo) == before - 1
+
+
+# --- Revert counter (ticket #37) -------------------------------------------------------
+
+
+def revert_world(
+    world: World,
+) -> tuple[
+    Callable[[], PullRequestRef],
+    Callable[[], PullRequestRef],
+    Callable[[PullRequestRef, str], None],
+    Callable[[PullRequestRef, str], None],
+]:
+    if None in (
+        world.merged_depot_pr,
+        world.merged_other_pr,
+        world.revert,
+        world.hand_mark,
+    ):
+        pytest.skip("this world cannot merge and revert PRs")
+    assert world.merged_depot_pr and world.merged_other_pr
+    assert world.revert and world.hand_mark
+    return world.merged_depot_pr, world.merged_other_pr, world.revert, world.hand_mark
+
+
+def total_reverts(counts: RepoCounts) -> int:
+    return sum(c.reverts for c in counts.by_tier.values())
+
+
+def window_start(clock: Callable[[], datetime]) -> datetime:
+    return clock() - timedelta(days=30)
+
+
+@pytest.mark.parametrize("kind", ["commit", "button"])
+def test_a_reverted_depot_pr_is_found_for_either_kind_of_revert(
+    world: World, clock: Callable[[], datetime], kind: str
+) -> None:
+    """A git revert commit and a Revert-button PR each find the Depot PR they undo."""
+    merged, _, revert, _ = revert_world(world)
+    pr = merged()
+    revert(pr, kind)
+
+    found = {
+        r.original: r for r in world.forge.find_reverts(world.repo, window_start(clock))
+    }
+
+    assert not found[pr].marked
+    assert found[pr].revert_url
+
+
+def test_a_revert_of_a_pr_depot_did_not_open_is_ignored(
+    world: World, clock: Callable[[], datetime]
+) -> None:
+    """Only Depot PRs (head `depot/*`) are found, whoever reverts them."""
+    _, other, revert, _ = revert_world(world)
+    pr = other()
+    revert(pr, "commit")
+
+    found = {
+        r.original for r in world.forge.find_reverts(world.repo, window_start(clock))
+    }
+
+    assert pr not in found
+
+
+def test_a_marked_revert_is_reported_marked_and_counted_once(
+    world: World, clock: Callable[[], datetime]
+) -> None:
+    """Marking is the cursor: the PR reads marked after, and marking again changes nothing."""
+    merged, _, revert, _ = revert_world(world)
+    since = window_start(clock)
+    before = world.forge.revert_counts(world.repo, since)
+    pr = merged()
+    revert(pr, "commit")
+    url = next(
+        r.revert_url
+        for r in world.forge.find_reverts(world.repo, since)
+        if r.original == pr
+    )
+
+    world.forge.mark_reverted(pr, url)
+    world.forge.mark_reverted(pr, url)
+
+    found = {r.original: r for r in world.forge.find_reverts(world.repo, since)}
+    after = world.forge.revert_counts(world.repo, since)
+    assert found[pr].marked
+    assert total_reverts(after) == total_reverts(before) + 1
+
+
+def test_hand_marks_count_as_a_revert_and_an_incident(
+    world: World, clock: Callable[[], datetime]
+) -> None:
+    """Jeff's `depot:reverted` and `depot:incident` count with no revert in git."""
+    merged, _, _, hand_mark = revert_world(world)
+    since = window_start(clock)
+    before = world.forge.revert_counts(world.repo, since)
+    reverted, harmed = merged(), merged()
+
+    hand_mark(reverted, "reverted")
+    hand_mark(harmed, "incident")
+
+    after = world.forge.revert_counts(world.repo, since)
+    assert total_reverts(after) == total_reverts(before) + 1
+    assert sum(c.incidents for c in after.by_tier.values()) == (
+        sum(c.incidents for c in before.by_tier.values()) + 1
+    )

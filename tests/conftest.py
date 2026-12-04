@@ -41,6 +41,11 @@ class FakeDocker:
         """The tags of the `depot-sandbox` images it holds."""
         return [ref.split(":", 1)[1] for ref in self.images()]
 
+    def commands(self) -> list[str]:
+        """The docker subcommand of every call, such as `build` or `image`."""
+        calls = json.loads((self.state / "calls.json").read_text())
+        return [call["args"][0] for call in calls]
+
     def docker_configs(self) -> set[str | None]:
         """The DOCKER_CONFIG each docker call ran with."""
         calls = json.loads((self.state / "calls.json").read_text())
@@ -59,6 +64,10 @@ class FakeDocker:
 
     def script_init_line(self, **scenario: object) -> None:
         """Make the next smoke checks print an init line with this plugin scenario."""
+        self.script(**scenario)
+
+    def script(self, **scenario: object) -> None:
+        """Set the scenario: init-line `plugins`/`plugin_errors`, `busy` image refs."""
         (self.state / "scenario.json").write_text(json.dumps(scenario))
 
 

@@ -82,6 +82,9 @@ class HostConfig(BaseModel):
     agent_wall: StrictInt = Field(default=45 * 60, ge=1)
     agent_silence: StrictInt = Field(default=10 * 60, ge=1)
     assessor_model: str = DEFAULT_ASSESSOR_MODEL
+    # Local port of the webhook listener inside `depot watch`; off when unset. Read at
+    # startup, so changing it takes a restart.
+    webhook_port: StrictInt | None = Field(default=None, ge=1, le=65535)
 
 
 class PathRules(BaseModel):
@@ -160,6 +163,15 @@ def parse_repo_config(text: str, source: str = "depot.toml") -> RepoConfig:
         return RepoConfig.model_validate(data)
     except ValidationError as error:
         raise ConfigError(f"{source}: {_describe(error)}") from error
+
+
+WEBHOOK_SECRET_ENV = "DEPOT_WEBHOOK_SECRET"
+
+
+def webhook_secret(env: Mapping[str, str] | None = None) -> str | None:
+    """The webhook HMAC secret from the environment, or None when unset or empty."""
+    env = os.environ if env is None else env
+    return env.get(WEBHOOK_SECRET_ENV) or None
 
 
 class Credentials(BaseModel):

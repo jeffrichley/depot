@@ -25,14 +25,18 @@ from depot.forge.base import (
     AppNotInstalledError,
     BranchConflictError,
     Claim,
+    Classification,
+    DetectedRevert,
     FileChange,
     ForgeError,
     GateReport,
     GateStatus,
     HeadMovedError,
+    LanePR,
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
+    RepoCounts,
     RunningTicket,
     Scope,
     Ticket,
@@ -42,6 +46,7 @@ from depot.forge.base import (
     Tier,
     Token,
 )
+from depot.forge.github_reverts import GitHubReverts
 
 API_URL = "https://api.github.com"
 API_VERSION = "2022-11-28"
@@ -164,6 +169,9 @@ LABEL_IMAGE_BROKEN = "depot:image-broken"
 # Bar encoding (ticket #29): one Tier label per PR, and one why-comment found by its mark.
 LABEL_MERGING = "depot:merging"
 WHY_MARK = "<!-- depot:why -->"
+# Merge lane encoding (ticket #35): the head and diff hash a Tier holds for, in the
+# why-comment, so a restart reads them back; and `depot:merging` marks the lane head.
+CLASSIFIED = re.compile(r"<!-- depot:classified sha=(\S+) diff=(\S+) -->")
 BRIEF_HEADING = "## Agent Brief"
 HTTP_OK = 200
 TIER_LABELS = {tier: f"depot:{tier.value}" for tier in Tier}
@@ -185,6 +193,7 @@ class GitHubForge:
         self._sleep = sleep
         self._client = client or httpx.Client(base_url=API_URL, timeout=30)
         self._write_tokens: dict[str, Token] = {}
+        self._reverts = GitHubReverts(self._call, clock)
 
     # --- HTTP ---------------------------------------------------------------------
 
@@ -717,11 +726,11 @@ class GitHubForge:
 
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
         """Make `tier` the PR's only Tier label, then write or edit its why-comment."""
-        wanted = {
-            TIER_LABELS[tier],
-            LABEL_NEEDS_JEFF if tier is Tier.T2 else LABEL_MERGING,
-        }
-        every = {*TIER_LABELS.values(), LABEL_NEEDS_JEFF, LABEL_MERGING}
+        wanted = {TIER_LABELS[tier]}
+        every = {*TIER_LABELS.values(), LABEL_NEEDS_JEFF}
+        if tier is Tier.T2:
+            wanted.add(LABEL_NEEDS_JEFF)
+            every.add(LABEL_MERGING)  # T2 leaves the lane; T0/T1 keep a head's mark
         for label in sorted(every - wanted):
             self._call(
                 "DELETE",
@@ -759,6 +768,97 @@ class GitHubForge:
                 f"edit the why-comment on {pr.repo}#{pr.number}",
                 json={"body": body},
             )
+
+    # --- Merge lane (ticket #35) ---------------------------------------------------
+
+    def _why_comment(self, pr: PullRequestRef) -> dict[str, Any] | None:
+        return next(
+            (c for c in self._comments(pr.repo, pr.number) if WHY_MARK in c["body"]),
+            None,
+        )
+
+    def lane_queue(self, repo: str) -> list[LanePR]:
+        """Open `depot/*` PRs labelled t0 or t1 whose Ticket is in review, FIFO."""
+        tiers = {TIER_LABELS[Tier.T0], TIER_LABELS[Tier.T1]}
+        queue: list[LanePR] = []
+        page = 1
+        while True:
+            batch: list[dict[str, Any]] = self._call(
+                "GET",
+                repo,
+                f"/pulls?state=open&per_page={PAGE}&page={page}",
+                f"list pull requests on {repo}",
+            ).json()
+            for data in batch:
+                labels = {label["name"] for label in data["labels"]}
+                number = _ticket_of_branch(data["head"]["ref"])
+                if not labels & tiers or number is None:
+                    continue
+                ref = PullRequestRef(repo=repo, number=int(data["number"]))
+                why = self._why_comment(ref)
+                if why is None or (
+                    self.get_ticket(repo, number).state is not TicketState.IN_REVIEW
+                ):
+                    continue
+                queue.append(
+                    LanePR(
+                        ref=ref,
+                        ticket=number,
+                        queued_at=datetime.fromisoformat(why["created_at"]),
+                        merging=LABEL_MERGING in labels,
+                    )
+                )
+            if len(batch) < PAGE:
+                break
+            page += 1
+        return sorted(queue, key=lambda e: (e.queued_at, e.ref.number))
+
+    def mark_merging(self, pr: PullRequestRef) -> None:
+        """Label `pr` `depot:merging`."""
+        self._call(
+            "POST",
+            pr.repo,
+            f"/issues/{pr.number}/labels",
+            f"label {pr.repo}#{pr.number}",
+            json={"labels": [LABEL_MERGING]},
+        )
+
+    def read_classification(self, pr: PullRequestRef) -> Classification | None:
+        """The Tier from the PR's label, the head and diff hash from the why-comment."""
+        labels = {
+            label["name"]
+            for label in self._call(
+                "GET",
+                pr.repo,
+                f"/issues/{pr.number}/labels",
+                f"read {pr.repo}#{pr.number}",
+            ).json()
+        }
+        tier = next((t for t, name in TIER_LABELS.items() if name in labels), None)
+        why = self._why_comment(pr)
+        found = CLASSIFIED.search(why["body"]) if why else None
+        if tier is None or found is None:
+            return None
+        return Classification(
+            tier=tier, head_sha=found.group(1), diff_digest=found.group(2)
+        )
+
+    def record_classification(
+        self, pr: PullRequestRef, head_sha: str, diff_digest: str
+    ) -> None:
+        """Write the head and diff hash into the why-comment, replacing an old pair."""
+        why = self._why_comment(pr)
+        if why is None:
+            raise ForgeError(f"{pr.repo}#{pr.number} has no why-comment to stamp")
+        mark = f"<!-- depot:classified sha={head_sha} diff={diff_digest} -->"
+        body = CLASSIFIED.sub("", why["body"]).rstrip()
+        self._call(
+            "PATCH",
+            pr.repo,
+            f"/issues/comments/{why['id']}",
+            f"stamp the why-comment on {pr.repo}#{pr.number}",
+            json={"body": f"{body}\n{mark}"},
+        )
 
     # --- Gate soundness (ticket #25) ---------------------------------------------
 
@@ -852,6 +952,8 @@ class GitHubForge:
         if not errors:
             return
         message = "; ".join(e["message"] for e in errors)
+        if "already enabled" in message.lower():
+            return  # re-armed on a restart: the arming at `sha` stands (unverified live)
         if "clean status" in message.lower():
             # Nothing blocks the PR, so there is nothing to wait for: merge now, still
             # pinned to `sha` (409 means the head moved).
@@ -871,6 +973,20 @@ class GitHubForge:
         if response.status_code == httpx.codes.CONFLICT:
             raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
         _ok(response, f"merge {pr.repo}#{pr.number}")
+
+    # --- Revert counter (ticket #37): the encoding is in `github_reverts` ---------
+
+    def find_reverts(self, repo: str, since: datetime) -> list[DetectedRevert]:
+        """Depot PRs reverted by a git revert or a Revert-button PR since `since`."""
+        return self._reverts.find_reverts(repo, since)
+
+    def mark_reverted(self, pr: PullRequestRef, revert_url: str) -> None:
+        """Label `pr` reverted and comment once, mentioning the owner."""
+        self._reverts.mark_reverted(pr, revert_url)
+
+    def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
+        """Per-Tier counts of Depot PRs merged since `since`."""
+        return self._reverts.revert_counts(repo, since)
 
 
 _MODE = re.compile(r"^(?:old mode|new mode|new file mode|deleted file mode) (\d+)$")
@@ -944,6 +1060,12 @@ def _claim_comment(claim: Claim) -> str:
         f"Claimed by `{claim.host}`, run `{claim.run_id}`, image "
         f"`{claim.image_tag}`.\n\n```json\n{details}\n```"
     )
+
+
+def _ticket_of_branch(branch: str) -> int | None:
+    """The Ticket number in a `depot/<n>-<run_id>` branch, else None."""
+    match = re.fullmatch(r"depot/(\d+)-.+", branch)
+    return int(match.group(1)) if match else None
 
 
 def _pull_request(repo: str, data: dict[str, Any]) -> PullRequest:
