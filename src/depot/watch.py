@@ -81,6 +81,8 @@ class HostLock:
             raise AlreadyWatchingError(
                 f"another `depot watch` holds {self._path}"
             ) from None
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())  # `depot status` names the holder
         self._fd = fd
         return self
 
@@ -194,6 +196,7 @@ class Daemon:
         except ConfigError as error:
             log.error("host config is invalid, so this poll claims nothing: %s", error)
             return
+        self._host_state.record_poll(self._clock())  # `depot status` shows it
         ctx = PollContext(
             host,
             self._forge,

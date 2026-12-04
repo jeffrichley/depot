@@ -690,3 +690,31 @@ def test_hand_marks_count_as_a_revert_and_an_incident(
     assert sum(c.incidents for c in after.by_tier.values()) == (
         sum(c.incidents for c in before.by_tier.values()) + 1
     )
+
+
+# --- depot status (ticket #39) --------------------------------------------------------
+
+
+def test_an_escalated_ticket_is_listed_as_an_escalation_with_its_action(
+    world: World,
+) -> None:
+    """Escalating a Ticket puts it on the Escalation list, with a link and an action."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    world.forge.escalate_ticket(world.repo, number, "the agent gave up")
+
+    found = {e.number: e for e in world.forge.escalations(world.repo)}
+
+    assert found[number].kind.value == "ticket"
+    assert found[number].url
+    assert found[number].action
+
+
+def test_a_running_ticket_says_when_its_claim_was_made(world: World) -> None:
+    """Elapsed time needs the claim's start; it is within a day of now."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+
+    running = {t.number: t for t in world.forge.running_tickets(world.repo)}
+
+    assert running[number].since is not None

@@ -2,7 +2,7 @@
 
 A **Limit wait** is host-local, because the limit belongs to this host's Claude account;
 it is kept in a small JSON file so a restart does not forget it. `depot status` reads
-the same value, and the webhook's on/off and last verified delivery. The other reason this host stops claiming, a broken image, lives on
+the same value, the webhook's on/off and last verified delivery, and the last poll. The other reason this host stops claiming, a broken image, lives on
 GitHub as an issue and is read through the Forge.
 """
 
@@ -53,6 +53,16 @@ class HostState(Protocol):
         """Record the time of a delivery whose signature verified."""
         ...
 
+    # --- depot status (ticket #39) ---
+
+    def record_poll(self, at: datetime) -> None:
+        """Record that the daemon started a poll at `at`."""
+        ...
+
+    def last_poll(self) -> datetime | None:
+        """When the daemon last started a poll, or None if it never has."""
+        ...
+
 
 class MemoryHostState:
     """A `HostState` held in memory, for tests."""
@@ -61,6 +71,7 @@ class MemoryHostState:
         """Start with no Limit wait."""
         self._wait: LimitWait | None = None
         self._webhook = WebhookState()
+        self._last_poll: datetime | None = None
 
     def limit_wait(self, now: datetime) -> LimitWait | None:
         """The wait, unless it has passed."""
@@ -83,6 +94,14 @@ class MemoryHostState:
     def record_webhook_delivery(self, at: datetime) -> None:
         """Keep the time of the latest verified delivery."""
         self._webhook = replace(self._webhook, last_delivery=at)
+
+    def record_poll(self, at: datetime) -> None:
+        """Keep the time of the latest poll."""
+        self._last_poll = at
+
+    def last_poll(self) -> datetime | None:
+        """The latest poll."""
+        return self._last_poll
 
 
 def default_path() -> Path:
@@ -118,6 +137,10 @@ class FileHostState(MemoryHostState):
             )
         except (ValueError, KeyError, TypeError, AttributeError):
             self._webhook = WebhookState()
+        try:
+            self._last_poll = datetime.fromisoformat(data["last_poll"])
+        except (ValueError, KeyError, TypeError):
+            self._last_poll = None
 
     def start_limit_wait(self, wait: LimitWait) -> None:
         """Keep the later wait and write it down."""
@@ -134,6 +157,11 @@ class FileHostState(MemoryHostState):
         super().record_webhook_delivery(at)
         self._write()
 
+    def record_poll(self, at: datetime) -> None:
+        """Record the poll and write it down."""
+        super().record_poll(at)
+        self._write()
+
     def _write(self) -> None:
         data: dict[str, object] = {}
         if self._wait is not None:
@@ -146,5 +174,7 @@ class FileHostState(MemoryHostState):
             "listening_port": self._webhook.listening_port,
             "last_delivery": last.isoformat() if last else None,
         }
+        if self._last_poll is not None:
+            data["last_poll"] = self._last_poll.isoformat()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(json.dumps(data))

@@ -36,6 +36,7 @@ class FakeIssues:
         self.labels: list[str] = []
         self.comments: list[dict[str, Any]] = []
         self.pulls: list[dict[str, Any]] = []
+        self.escalated: list[dict[str, Any]] = []
         self.before_claim_read: Callable[[], None] | None = None
         self.parent: dict[str, Any] | None = None
         self._next_id = 100
@@ -62,6 +63,8 @@ class FakeIssues:
                 },
             )
         if path == f"/repos/{REPO}/issues" and method == "GET":
+            if b"needs-jeff" in request.url.query:
+                return httpx.Response(200, json=self.escalated)
             running = "depot:running" in self.labels
             return httpx.Response(200, json=[{"number": 5}] if running else [])
         if path == f"/repos/{REPO}/issues/5" and method == "GET":
@@ -253,6 +256,47 @@ def test_a_running_ticket_with_an_unreadable_claim_is_left_out(
     issues.add_comment("<!-- depot -->\n<!-- depot:claim run=bbbb2222 -->\nno json")
 
     assert forge.running_tickets(REPO) == []
+
+
+def test_a_running_ticket_is_stamped_with_when_its_claim_was_made(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """Elapsed time for `depot status` comes from the winning claim comment."""
+    forge.claim_ticket(REPO, 5, claim("aaaa1111"))
+    issues.comments[0]["created_at"] = "2026-12-03T11:00:00+00:00"
+
+    [running] = forge.running_tickets(REPO)
+
+    assert running.since == datetime.fromisoformat("2026-12-03T11:00:00+00:00")
+
+
+def test_escalations_list_tickets_and_prs_but_not_image_broken_issues(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """Needs-jeff issues and PRs are Escalations; the image-broken issue has its own line."""
+    issues.escalated = [
+        {"number": 1, "title": "t", "html_url": "u1", "labels": [{"name": "x"}]},
+        {
+            "number": 2,
+            "title": "p",
+            "html_url": "u2",
+            "pull_request": {},
+            "labels": [],
+        },
+        {
+            "number": 3,
+            "title": "img",
+            "html_url": "u3",
+            "labels": [{"name": "depot:image-broken"}],
+        },
+    ]
+
+    found = forge.escalations(REPO)
+
+    assert [(e.number, e.kind.value) for e in found] == [
+        (1, "ticket"),
+        (2, "pull_request"),
+    ]
 
 
 PR = PullRequestRef(repo=REPO, number=5)
