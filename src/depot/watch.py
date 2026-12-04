@@ -44,10 +44,6 @@ from depot.selector import build_plan
 
 log = logging.getLogger("depot.watch")
 
-# Large enough that the Selector never cuts the list: the daemon counts slots itself,
-# because it also has to count Tickets it has dispatched but not yet claimed.
-UNCAPPED = 1_000_000
-
 
 class AlreadyWatchingError(Exception):
     """Another `depot watch` holds this host's lock."""
@@ -313,24 +309,19 @@ class Daemon:
                 error,
             )
             return
-        workable = self._workable_repos(ctx)
-        if not workable:
-            return
+        with self._lock:
+            held = set(self._inflight)
         plan = build_plan(
-            ctx.host.model_copy(
-                update={"repos": tuple(workable), "max_concurrency": UNCAPPED}
-            ),
+            ctx.host,
             ctx.forge,
+            reserved_slots=self._unclaimed(ctx, held),
+            in_flight=held,
         )
         for skipped in plan.repos_skipped:
             log.warning(
                 "skipping %s: %s %s", skipped.repo, skipped.reason.value, skipped.detail
             )
-        free = self._free_slots(ctx)
-        with self._lock:
-            held = set(self._inflight)
-        fresh = [p for p in plan.claims if (p.repo, p.number) not in held]
-        for pick in fresh[:free]:
+        for pick in plan.claims:
             self._dispatch(ctx, pick.repo, pick.number)
 
     def _workable_repos(self, ctx: PollContext) -> list[str]:
@@ -361,13 +352,18 @@ class Daemon:
             if entry.merging and ctx.forge.pause_issue(repo) is None
         )
         with self._lock:
-            held = list(self._inflight)
-        unclaimed = sum(
+            held = set(self._inflight)
+        unclaimed = self._unclaimed(ctx, held)
+        return max(ctx.host.max_concurrency - running - unclaimed - heads, 0)
+
+    @staticmethod
+    def _unclaimed(ctx: PollContext, held: set[tuple[str, int]]) -> int:
+        """Dispatched runs whose Ticket is not claimed yet, so not yet counted running."""
+        return sum(
             1
             for repo, number in held
             if ctx.forge.get_ticket(repo, number).state is TicketState.UNCLAIMED
         )
-        return max(ctx.host.max_concurrency - running - unclaimed - heads, 0)
 
     def _dispatch(self, ctx: PollContext, repo: str, number: int) -> None:
         future = self._executor.submit(self._run, ctx, repo, number)

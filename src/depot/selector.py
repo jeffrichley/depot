@@ -5,6 +5,7 @@ facts. `depot plan` prints the result.
 """
 
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -31,6 +32,7 @@ class RepoSkipReason(StrEnum):
     APP_NOT_INSTALLED = "app-not-installed"
     NO_DEPOT_TOML = "no-depot-toml"
     INVALID_DEPOT_TOML = "invalid-depot-toml"
+    GATE_UNSOUND = "gate-unsound"
     FORGE_ERROR = "forge-error"
 
 
@@ -74,6 +76,7 @@ class RepoFacts:
 
     tickets: list[Ticket]
     running: int
+    lane_heads: int = 0  # Merge lane heads, each of which holds a concurrency slot
 
 
 def _skip_reason(ticket: Ticket, hold_labels: tuple[str, ...]) -> SkipReason | None:
@@ -94,15 +97,24 @@ def select(
     host: HostConfig,
     facts: Mapping[str, RepoFacts],
     repos_skipped: list[RepoSkip] | None = None,
+    *,
+    reserved_slots: int = 0,
+    in_flight: AbstractSet[tuple[str, int]] = frozenset(),
 ) -> Plan:
-    """Filter and order every repo's Tickets, then cap the claims at the free slots."""
-    running = sum(f.running for f in facts.values())
-    free_slots = max(host.max_concurrency - running, 0)
+    """Filter and order every repo's Tickets, then cap the claims at the free slots.
+
+    Running Tickets, Merge lane heads and `reserved_slots` (runs dispatched but not yet
+    claimed) take slots; a Ticket in `in_flight` is already being run, so never picked.
+    """
+    taken = sum(f.running + f.lane_heads for f in facts.values()) + reserved_slots
+    free_slots = max(host.max_concurrency - taken, 0)
 
     eligible: list[tuple[str, Ticket]] = []
     skipped: list[Skip] = []
     for repo, repo_facts in facts.items():
         for ticket in repo_facts.tickets:
+            if (repo, ticket.number) in in_flight:
+                continue
             reason = _skip_reason(ticket, host.hold_labels)
             if reason is None:
                 eligible.append((repo, ticket))
@@ -155,7 +167,13 @@ def _gather(repo: str, forge: Forge) -> RepoFacts:
         parse_repo_config(text, f"{repo} depot.toml")
     except ConfigError as error:
         raise _UnworkableError(RepoSkipReason.INVALID_DEPOT_TOML, str(error)) from error
-    return RepoFacts(forge.list_tickets(repo), forge.count_running(repo))
+    report = forge.verify_gate_config(repo)
+    if not report.ok:
+        raise _UnworkableError(RepoSkipReason.GATE_UNSOUND, "; ".join(report.problems))
+    heads = 0
+    if forge.pause_issue(repo) is None:  # a Paused repo's lane is stopped
+        heads = sum(1 for entry in forge.lane_queue(repo) if entry.merging)
+    return RepoFacts(forge.list_tickets(repo), forge.count_running(repo), heads)
 
 
 class _UnworkableError(Exception):
@@ -165,8 +183,18 @@ class _UnworkableError(Exception):
         self.detail = detail
 
 
-def build_plan(host: HostConfig, forge: Forge) -> Plan:
-    """Gather facts for every Watch list repo and select."""
+def build_plan(
+    host: HostConfig,
+    forge: Forge,
+    *,
+    reserved_slots: int = 0,
+    in_flight: AbstractSet[tuple[str, int]] = frozenset(),
+) -> Plan:
+    """Gather facts for every Watch list repo and select.
+
+    The one plan both `depot plan` and the daemon's claim step use, so they agree: a repo
+    needs a valid `depot.toml` and a sound Gate, and lane heads hold slots.
+    """
     facts: dict[str, RepoFacts] = {}
     repos_skipped: list[RepoSkip] = []
     for repo in host.repos:
@@ -190,4 +218,10 @@ def build_plan(host: HostConfig, forge: Forge) -> Plan:
                     repo=repo, reason=RepoSkipReason.FORGE_ERROR, detail=str(error)
                 )
             )
-    return select(host, facts, repos_skipped)
+    return select(
+        host,
+        facts,
+        repos_skipped,
+        reserved_slots=reserved_slots,
+        in_flight=in_flight,
+    )

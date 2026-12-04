@@ -5,13 +5,16 @@ the Forge holds (merged PRs, the head, Tiers, Ticket states, what the Assessor w
 asked), never label strings.
 """
 
+import json
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
+from depot.cli import app
 from depot.config import HostConfig
 from depot.forge.base import (
     Classification,
@@ -230,6 +233,42 @@ def test_the_lane_head_takes_the_free_slot_ahead_of_a_new_ticket(
 
     assert world.forge.merged_prs(REPO) == [pr.number]
     assert world.state(9) is TicketState.IN_REVIEW
+
+
+def plan_json(world: WatchWorld) -> dict[str, Any]:
+    result = world.cli.invoke(
+        app,
+        ["plan", "--config", str(world.config), "--json"],
+        obj=world.services(),
+    )
+    assert result.exit_code == 0, result.output
+    data: dict[str, Any] = json.loads(result.output)
+    return data
+
+
+def test_the_plan_counts_the_lane_head_as_a_taken_slot(world: WatchWorld) -> None:
+    """`depot plan` shows what the poll would do: the lane head holds its slot."""
+    world.write_config(f'repos = ["{REPO}"]\nmax_concurrency = 1\n')
+    [pr] = open_prs(world, DOCS)
+    world.forge.mark_merging(pr)
+    world.add_ticket(9)
+
+    data = plan_json(world)
+
+    assert data["claims"] == []
+    assert data["free_slots"] == 0
+
+
+def test_the_plan_skips_a_repo_whose_gate_is_unsound(world: WatchWorld) -> None:
+    """`depot plan` applies the Gate check the daemon applies before it claims."""
+    world.forge.add_repo(REPO, depot_toml="", gate_problems=("strict checks are off",))
+    world.add_ticket(9)
+
+    data = plan_json(world)
+
+    assert data["claims"] == []
+    assert [s["repo"] for s in data["repos_skipped"]] == [REPO]
+    assert "strict checks are off" in data["repos_skipped"][0]["detail"]
 
 
 def test_a_repo_with_an_unsound_gate_is_never_armed(world: WatchWorld) -> None:
