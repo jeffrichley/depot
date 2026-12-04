@@ -116,8 +116,11 @@ wrong is high. Flag only what the diff touches, with a quoted line.
   retention, or anything that cannot be undone from git alone.
 - `concurrency`: threads, async code, locks, shared state, retries, ordering or race
   windows.
-- `public API/CLI change`: a change to a signature, command, flag, output format,
-  config key or file format that code or people outside this change depend on.
+- `public API/CLI change`: an existing signature, command, flag, output format, config key
+  or file format changed or removed in a way that can break code or people outside this
+  change. A new optional parameter with a default, or a new function that nothing existing
+  calls, leaves every existing caller working and is not this flag; grep the callers to
+  confirm.
 - `error handling removed`: a catch, check, validation or fallback taken away or narrowed.
 - `perf`: a change on a hot path, a new loop over unbounded data, or an added call to a
   slow resource.
