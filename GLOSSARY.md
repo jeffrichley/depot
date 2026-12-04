@@ -59,3 +59,7 @@ _Avoid_: bug, regression (for this role)
 **Pause**:
 The state of a repo on the **Watch list** in which every pull request is T2 until Jeff clears it. A **Revert** or **Incident** on an auto-merged pull request triggers it.
 _Avoid_: freeze, kill switch
+
+**Sandbox image**:
+The one `depot-sandbox` Docker image every run on a host uses, whatever the repo or role. Each host builds its own, tagged by a hash of its recipe and build args; the last 3 are kept.
+_Avoid_: container image, per-repo image
