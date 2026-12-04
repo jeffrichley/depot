@@ -18,6 +18,8 @@ from depot.forge.base import (
     AlreadyClaimedError,
     AppNotInstalledError,
     Claim,
+    DecidingPath,
+    DecisionRecord,
     Forge,
     PullRequest,
     PullRequestRef,
@@ -897,4 +899,85 @@ def test_a_second_strike_joins_the_open_pause_and_recording_twice_changes_nothin
 
     assert world.forge.record_strike(world.repo, second, "reverted") == url
     assert world.forge.record_strike(world.repo, first, "reverted") == url
+    world.close_issue(url)
+
+
+# --- depot export (ticket #48) --------------------------------------------------------
+
+
+def test_a_decision_is_read_back_replaced_and_kept_through_a_re_stamp(
+    world: World,
+) -> None:
+    """The Bar's decision round-trips, a second replaces it, and set_tier leaves it."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+    world.forge.set_tier(ref, Tier.T1, "cleared")
+    assert world.forge.read_decision(ref) is None
+
+    first = DecisionRecord(
+        tier=Tier.T1, path=DecidingPath.ASSESSOR, classified_sha="a" * 40
+    )
+    second = first.model_copy(update={"path": DecidingPath.T0_RULE, "tier": Tier.T0})
+    world.forge.record_decision(ref, first)
+    world.forge.record_decision(ref, second)
+    world.forge.set_tier(ref, Tier.T2, "a check failed")
+
+    assert world.forge.read_decision(ref) == second
+
+
+def test_a_merged_depot_pr_is_in_the_history_with_its_identity_and_tier(
+    world: World, clock: Callable[[], datetime]
+) -> None:
+    """History lists Depot PRs by number, merged, with a Tier and no strikes yet."""
+    merged, other, _, _ = revert_world(world)
+    pr, not_depot = merged(), other()
+
+    found = {
+        h.number: h for h in world.forge.pull_history(world.repo, window_start(clock))
+    }
+
+    assert pr.number in found
+    assert not_depot.number not in found
+    assert found[pr.number].merged_at is not None
+    assert found[pr.number].strikes == ()
+    assert list(found) == sorted(found)
+
+
+def test_a_hand_marked_revert_shows_as_a_strike_not_detected(
+    world: World, clock: Callable[[], datetime]
+) -> None:
+    """Jeff's mark is a revert strike that Depot did not detect."""
+    merged, _, _, hand_mark = revert_world(world)
+    pr = merged()
+    hand_mark(pr, "reverted")
+
+    found = {
+        h.number: h for h in world.forge.pull_history(world.repo, window_start(clock))
+    }
+
+    [strike] = found[pr.number].strikes
+    assert (strike.kind, strike.detected) == ("revert", False)
+
+
+def test_a_recorded_strike_shows_as_a_pause_event(
+    world: World, clock: Callable[[], datetime]
+) -> None:
+    """The Pause issue is listed with the PR that struck."""
+    assert world.close_issue
+    pr = struck_t1_pr(world)
+    url = world.forge.record_strike(world.repo, pr, "reverted")
+
+    events = eventually(
+        lambda: world.forge.pause_events(world.repo, window_start(clock)),
+        lambda found: any(e.url == url for e in found),
+    )
+
+    [event] = [e for e in events if e.url == url]
+    assert pr.number in event.strike_prs
     world.close_issue(url)

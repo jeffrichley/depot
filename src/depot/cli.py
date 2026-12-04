@@ -37,6 +37,8 @@ from depot.evaluate import (
     matrix,
     run_corpus,
 )
+from depot.export import build_export
+from depot.export import parse_since as parse_export_since
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
 from depot.hoststate import FileHostState, HostState
@@ -749,3 +751,51 @@ def status(  # noqa: PLR0913, PLR0917 - the options of one command
         _render_status(result, now)
     if exit_code_flag and result.waits_on_jeff:
         raise typer.Exit(1)
+
+
+# --- depot export (ticket #48) ----------------------------------------------------------
+
+
+@app.command()
+def export(
+    ctx: typer.Context,
+    since: Annotated[
+        str,
+        typer.Option(
+            "--since", help="Absolute ISO date or time, such as 2026-12-01 (UTC)."
+        ),
+    ],
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+    repo: Annotated[
+        str | None, typer.Option("--repo", help="Only this Watch list repo.")
+    ] = None,
+) -> None:
+    """Print Depot's per-PR history as JSON lines, for quality-loop.
+
+    One record per line, told apart by `kind` (watch_list, tier_counts, pause,
+    pull_request), each with a `schema_version`; `docs/export-schema.md` has the fields.
+    Includes every Depot PR touched at or after `--since`. Exit 0, 1 when GitHub could
+    not be read (nothing is printed, so a partial history is never taken for a whole
+    one), 2 when the host config or an option is invalid.
+    """
+    try:
+        host = load_host_config(resolve_config_path(config))
+        start = parse_export_since(since)
+        if repo is not None and repo not in host.repos:
+            raise ConfigError(f"{repo} is not on the Watch list")
+        services = _services(ctx)
+    except (ConfigError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+    try:
+        records = build_export(
+            forge=services.forge, watch_list=host.repos, since=start, repo=repo
+        )
+    except ForgeError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(1) from error
+    for record in records:
+        typer.echo(record.model_dump_json())

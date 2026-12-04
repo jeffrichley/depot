@@ -26,6 +26,7 @@ from depot.forge.base import (
     BranchConflictError,
     Claim,
     Classification,
+    DecisionRecord,
     DetectedRevert,
     Escalation,
     EscalationKind,
@@ -36,6 +37,8 @@ from depot.forge.base import (
     HeadMovedError,
     LanePR,
     NotMergeableError,
+    PauseEvent,
+    PullHistory,
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
@@ -49,6 +52,14 @@ from depot.forge.base import (
     TicketState,
     Tier,
     Token,
+)
+from depot.forge.github_export import (
+    CLASSIFIED,
+    DECISION,
+    WHY_MARK,
+    GitHubExport,
+    decode_decision,
+    encode_decision,
 )
 from depot.forge.github_http import PAGE, paged
 from depot.forge.github_pause import GitHubPause
@@ -187,10 +198,8 @@ LABEL_NEEDS_JEFF = "depot:needs-jeff"
 LABEL_T2 = "depot:t2"
 # Bar encoding (ticket #29): one Tier label per PR, and one why-comment found by its mark.
 LABEL_MERGING = "depot:merging"
-WHY_MARK = "<!-- depot:why -->"
 # Merge lane encoding (ticket #35): the head and diff hash a Tier holds for, in the
 # why-comment, so a restart reads them back; and `depot:merging` marks the lane head.
-CLASSIFIED = re.compile(r"<!-- depot:classified sha=(\S+) diff=(\S+) -->")
 BRIEF_HEADING = "## Agent Brief"
 HTTP_OK = 200
 TIER_LABELS = {tier: f"depot:{tier.value}" for tier in Tier}
@@ -215,6 +224,7 @@ class GitHubForge:
         self._reverts = GitHubReverts(self._call, clock)
         self._resolver = GitHubResolver(self._call)
         self._pause = GitHubPause(self._call, self._reverts)
+        self._export = GitHubExport(self._call, self._reverts)
 
     # --- HTTP ---------------------------------------------------------------------
 
@@ -834,6 +844,11 @@ class GitHubForge:
             (c for c in self._comments(pr.repo, pr.number) if WHY_MARK in c["body"]),
             None,
         )
+        # The decision marker names what the Bar decided, not the current Tier, so a
+        # later re-stamp (lane, Resolver) keeps it.
+        kept = DECISION.search(existing["body"]) if existing else None
+        if kept is not None:
+            body = f"{body}\n{kept.group(0)}"
         if existing is None:
             self._call(
                 "POST",
@@ -932,6 +947,35 @@ class GitHubForge:
             f"stamp the why-comment on {pr.repo}#{pr.number}",
             json={"body": f"{body}\n{mark}"},
         )
+
+    # --- depot export (ticket #48): the encoding is in `github_export` ------------
+
+    def record_decision(self, pr: PullRequestRef, record: DecisionRecord) -> None:
+        """Write the decision marker into the why-comment, replacing an old one."""
+        why = self._why_comment(pr)
+        if why is None:
+            raise ForgeError(f"{pr.repo}#{pr.number} has no why-comment to stamp")
+        body = DECISION.sub("", why["body"]).rstrip()
+        self._call(
+            "PATCH",
+            pr.repo,
+            f"/issues/comments/{why['id']}",
+            f"stamp the why-comment on {pr.repo}#{pr.number}",
+            json={"body": f"{body}\n{encode_decision(record)}"},
+        )
+
+    def read_decision(self, pr: PullRequestRef) -> DecisionRecord | None:
+        """The decision marker in the PR's why-comment, if it has a valid one."""
+        why = self._why_comment(pr)
+        return decode_decision(why["body"]) if why else None
+
+    def pull_history(self, repo: str, since: datetime) -> list[PullHistory]:
+        """Depot PRs of `repo` updated since `since`, with how each was classified."""
+        return self._export.pull_history(repo, since)
+
+    def pause_events(self, repo: str, since: datetime) -> list[PauseEvent]:
+        """Pause issues of `repo` updated since `since`."""
+        return self._pause.pause_events(repo, since)
 
     # --- Gate soundness (ticket #25) ---------------------------------------------
 
