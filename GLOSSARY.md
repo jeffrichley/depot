@@ -76,6 +76,10 @@ _Avoid_: handoff, flagging
 A later change that undoes a merged Depot pull request, whether Depot detects it or Jeff marks it.
 _Avoid_: rollback, backout
 
+**Strike**:
+A **Revert** or **Incident** on one merged Depot pull request. On an auto-merged one it triggers a **Pause**.
+_Avoid_: failure, escape
+
 **Incident**:
 A merged Depot pull request that Jeff marks as harmful but that was not reverted.
 _Avoid_: bug, regression (for this role)

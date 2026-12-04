@@ -1134,7 +1134,7 @@ class FakeForge:
     def pause_events(self, repo: str, since: datetime) -> list[PauseEvent]:
         """Pauses of `repo` opened or closed since `since`, oldest first."""
         self._require_installed(repo)
-        return [
+        events = [
             PauseEvent(
                 repo=repo,
                 url=self._issue_url(p.number),
@@ -1146,3 +1146,4 @@ class FakeForge:
             if p.repo == repo
             and max(t for t in (p.opened_at, p.closed_at) if t is not None) >= since
         ]
+        return sorted(events, key=lambda e: (e.opened_at, e.url))

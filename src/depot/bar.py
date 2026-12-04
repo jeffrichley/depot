@@ -4,7 +4,8 @@ Everything here is a pure function of a PR's diff and the repo's `depot.toml` (r
 from the default branch by the caller, never from the PR), so each rule is testable
 alone. `run_bar` is the one function that talks to the Forge.
 
-A T2 reason can be stacked: every rule that fires is named. A PR no rule sends to T2
+A T2 reason can be stacked: every rule that fires is named, and the first one
+fired is the Decision's `path`, which the decision record keeps for `depot export`. A PR no rule sends to T2
 and that is not T0 goes to the Assessor through the `Assessor` seam below.
 """
 

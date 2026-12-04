@@ -390,7 +390,7 @@ class VerdictRecord(BaseModel):
 
 
 class DecisionRecord(BaseModel):
-    """What the Bar decided for one PR and on what: the facts a why-comment only prints."""
+    """What the Bar decided for one PR and on what: the facts its reasons only print."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -593,7 +593,8 @@ class Forge(Protocol):
 
         Postconditions: `pr` has exactly one Tier; the why-comment is edited in place,
         never duplicated; T2 is an Escalation (the owner @-mentioned) and T0/T1 are not;
-        T0/T1 wait for the Merge lane.
+        T0/T1 wait for the Merge lane; a decision recorded by `record_decision` is
+        kept, since it names what the Bar decided, not the current Tier.
         """
         ...
 
@@ -768,7 +769,7 @@ class Forge(Protocol):
         `set_tier` leaves it (it names the Bar's decision, not the current Tier).
 
         Raises:
-            ForgeError: `pr` has no why-comment to carry it.
+            ForgeError: `pr` has not been stamped with a Tier yet.
         """
         ...
 

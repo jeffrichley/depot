@@ -92,7 +92,7 @@ def test_a_t1_pr_carries_its_verdict_enums_and_how_it_was_judged(world: World) -
     }
     assert pr["playbook_sha"] == playbook_sha()
     assert pr["model"]
-    assert pr["image_tag"] == world.forge.claim_of(REPO, 5).image_tag  # type: ignore[union-attr]
+    assert pr["image_tag"] == world.forge.claim_of(REPO, 5).image_tag  # type: ignore[union-attr] - the run wrote its claim
     assert pr["classified_sha"] == world.forge.head_sha(
         PullRequestRef(repo=REPO, number=opened.number)
     )
