@@ -31,6 +31,7 @@ from depot.dispatch import Outcome, RunRefusedError, run_ticket
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
 from depot.hoststate import FileHostState, HostState
+from depot.reverts import RevertScanStep
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
 from depot.upgrade import UpgradeError, upgrade_host
@@ -405,6 +406,7 @@ def _start_webhook(  # noqa: PLR0913 - the pieces the receiver wires to
 def _poll_steps(services: Services) -> list[PollStep]:
     """The steps that follow the claim step, one line each as tickets add them."""
     return [
+        RevertScanStep(),  # ticket #37
         services.image_refresh or ImageRefresh(),  # ticket #40
     ]
 

@@ -219,6 +219,57 @@ class Ticket(BaseModel):
     unblocks: int = 0
 
 
+# --- Revert counter (ticket #37): reverts, incidents and the counts `status` shows ---
+
+
+class DetectedRevert(BaseModel):
+    """A merged Depot PR that a later change undid, as the Forge found it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    original: PullRequestRef
+    revert_url: str  # the revert commit or the Revert-button PR
+    marked: bool  # the original already carries the Revert mark
+
+
+class TierCounts(BaseModel):
+    """What happened to the Depot PRs of one Tier merged in a window.
+
+    `struck` counts a PR once however many marks it has: reverted, incident or both.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    merged: int = 0
+    reverts: int = 0
+    incidents: int = 0
+    # T2 PRs Jeff merged with no commits after the Escalation.
+    over_escalation: int = 0
+    resolved_merged: int = 0  # merged after a Resolver run
+    resolved_struck: int = 0
+    clean_merged: int = 0  # merged with no Resolver run
+    clean_struck: int = 0
+
+
+class RepoCounts(BaseModel):
+    """The per-Tier figures `depot status` shows and the Pause tripwire reads."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    window_days: int
+    by_tier: Mapping[Tier, TierCounts]
+
+    @property
+    def auto_merged_strikes(self) -> int:
+        """Reverts plus incidents on T0 and T1 PRs: what a Pause counts."""
+        return sum(
+            counts.reverts + counts.incidents
+            for tier, counts in self.by_tier.items()
+            if tier is not Tier.T2
+        )
+
+
 class TicketContext(BaseModel):
     """What the Assessor may read about a Ticket: never the PR, only the work asked for."""
 
@@ -412,4 +463,31 @@ class Forge(Protocol):
 
     def move_to_review(self, repo: str, number: int) -> None:
         """End a Ticket's attempt as in review, because its PR is already open."""
+        ...
+
+    # --- Revert counter (ticket #37) ---
+
+    def find_reverts(self, repo: str, since: datetime) -> list[DetectedRevert]:
+        """Depot PRs merged to the default branch that a change since `since` reverted.
+
+        Finds both git reverts (`This reverts commit <sha>`) and Revert-button PRs
+        (`Reverts owner/repo#N`), and keeps only Depot PRs. A hand mark is not a
+        detection: it is already on the PR.
+        """
+        ...
+
+    def mark_reverted(self, pr: PullRequestRef, revert_url: str) -> None:
+        """Mark `pr` reverted: the label, and one comment linking the revert.
+
+        Postcondition: marking twice leaves one mark and one comment, and the owner is
+        @-mentioned once.
+        """
+        ...
+
+    def revert_counts(self, repo: str, since: datetime) -> RepoCounts:
+        """Per-Tier counts of Depot PRs merged since `since`, from GitHub alone.
+
+        A PR counts as reverted when marked (by Depot or by Jeff) and as an incident
+        when it, or an issue linking it, carries the Incident mark.
+        """
         ...
