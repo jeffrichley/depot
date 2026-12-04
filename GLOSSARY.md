@@ -56,6 +56,10 @@ _Avoid_: reviewer (for this role), triage agent, router
 Jeff's rules the **Assessor** follows to decide T1 or T2.
 _Avoid_: prompt, policy
 
+**Decision record**:
+The machine-readable facts behind a **Tier**: the deciding rule, the **Assessor**'s verdict enums, **Playbook** hash, model, image and classified head. Kept as a trailing marker in the PR's why-comment so `depot export` can read it back from GitHub.
+_Avoid_: verdict log, audit trail
+
 **Merge lane**:
 The per-repo queue through which pull requests that will auto-merge are merged one at a time, with conflicts resolved on the way.
 _Avoid_: merge queue (GitHub's feature), merger
