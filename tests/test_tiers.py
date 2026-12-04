@@ -27,7 +27,9 @@ def world(cli: CliRunner, clock: Callable[[], datetime], tmp_path: Path) -> Watc
     return make_watch_world(cli, clock, tmp_path)
 
 
-def opened_without_the_bar(world: WatchWorld, diff: FileChange = DOCS) -> PullRequestRef:
+def opened_without_the_bar(
+    world: WatchWorld, diff: FileChange = DOCS
+) -> PullRequestRef:
     """Run Ticket 1 to an open PR on a poll where the Bar cannot read the diff."""
     world.add_ticket(1)
     world.forge.script_diff(diff)
