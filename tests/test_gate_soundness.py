@@ -148,8 +148,18 @@ def test_a_base_with_no_required_check_is_refused_and_nothing_merges(
     sha = driver.head(pr)
 
     with driver.no_required_check(os.environ.get("DEPOT_CONTRACT_ADMIN_TOKEN")):
-        with pytest.raises(ForgeError, match="no required checks"):
-            driver.forge.gate_status(pr, sha)
+        # A ruleset edit takes a few seconds to show: ask until the Gate reads as open.
+        deadline = time.monotonic() + SETTLE_SECONDS
+        while True:
+            try:
+                status = driver.forge.gate_status(pr, sha)
+            except ForgeError as refusal:
+                assert "no required checks" in str(refusal)
+                break
+            assert time.monotonic() < deadline, (
+                f"judged {status} with no required check"
+            )
+            time.sleep(POLL_SECONDS)
 
     assert not merged(driver, pr)
 
