@@ -47,6 +47,7 @@ from depot.runner.base import (
     ResolveRequest,
     RunnerError,
     RunStarted,
+    SeriesChanges,
     SetupFailedError,
     resolve_branch,
 )
@@ -376,6 +377,12 @@ class WaystationRunner:
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
         """Push the run's preserved branch from the host clone, then drop it."""
         hostgit.push_run(hostgit.clone_path(self._root, repo), url, run_id, branch)
+
+    def series_changes(self, repo: str, run_id: str, base_sha: str) -> SeriesChanges:
+        """Read the paths and the patch of the run's preserved series."""
+        return hostgit.series_changes(
+            hostgit.clone_path(self._root, repo), run_id, base_sha
+        )
 
     def force_push(
         self, repo: str, run_id: str, url: str, branch: str, expect_sha: str

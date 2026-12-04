@@ -29,9 +29,13 @@ from depot.runner.base import (
     ResolveRequest,
     RunnerError,
     RunStarted,
+    SeriesChanges,
     SetupFailedError,
 )
 from depot.verdict import Verdict
+
+# Waystation's exit code for an agent it stopped after the Outcome came in.
+HANGING_EXIT = -1
 
 FAKE_IMAGE = Image(
     tag="fakeimage123",
@@ -90,6 +94,7 @@ class FakeRunner:
     _resolve_script: list[_ScriptedResolve] = field(default_factory=list)
     _resolve_heads: dict[str, _ScriptedResolve] = field(default_factory=dict)
     _resolve_unavailable: str | None = None
+    _changes: dict[str, SeriesChanges] = field(default_factory=dict)
     _unavailable: str | None = None
     _assess_unavailable: str | None = None
     _runs: int = 0
@@ -106,16 +111,26 @@ class FakeRunner:
         cost_usd: float = 0.25,
         turns: int = 7,
         elapsed: float = 90.0,
+        agent_exit_code: int = 0,
+        changed: tuple[str, ...] = ("src/app.py",),
+        patch_lines: int = 3,
     ) -> None:
-        """The next run succeeds with `commits` commits (none means nothing shipped)."""
+        """The next run succeeds with `commits` commits (none means nothing shipped).
+
+        A non-zero `agent_exit_code` is waystation's own success-with-an-exit: -1 marks
+        an agent stopped after it reported its Outcome (`hanging`).
+        """
 
         def build(run_id: str) -> ImplementReport:
+            self._changes[run_id] = SeriesChanges(
+                paths=changed, patch=_patch(changed, patch_lines)
+            )
             result = RunSucceeded(
                 run_id=run_id,
                 name=None,
                 base_sha="b" * 40,
                 elapsed={"agent": elapsed},
-                agent=_agent_exit(elapsed, cost_usd, turns),
+                agent=_agent_exit(elapsed, cost_usd, turns, agent_exit_code),
                 series=Series(commits=commits, salvaged=False),
                 preserved=f"waystation/{run_id}" if commits else None,
                 outcome=ImplementOutcome(pr_title=pr_title, summary=summary),
@@ -380,16 +395,36 @@ class FakeRunner:
         self.reaped.append(run_id)
         return Reaped(containers=0, workspaces=0)
 
+    def series_changes(
+        self,
+        repo: str,  # noqa: ARG002 - one fake clone
+        run_id: str,
+        base_sha: str,  # noqa: ARG002 - the script holds the changes
+    ) -> SeriesChanges:
+        """Return the scripted run's changes."""
+        return self._changes[run_id]
+
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
         """Record the push."""
         self.pushes.append(Push(repo, run_id, url, branch))
 
 
-def _agent_exit(elapsed: float, cost_usd: float, turns: int) -> AgentExit:
+def _patch(paths: tuple[str, ...], filler_lines: int) -> str:
+    """A diff-shaped patch touching `paths`, padded with `filler_lines` added lines."""
+    body = "".join(f"+line {n}\n" for n in range(filler_lines))
+    return "".join(
+        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n{body}"
+        for path in paths
+    )
+
+
+def _agent_exit(
+    elapsed: float, cost_usd: float, turns: int, exit_code: int = 0
+) -> AgentExit:
     return AgentExit(
-        exit_code=0,
+        exit_code=exit_code,
         elapsed=elapsed,
-        hanging=False,
+        hanging=exit_code == HANGING_EXIT,
         usage=AgentUsage(
             input_tokens=1, output_tokens=1, cost_usd=cost_usd, turns=turns
         ),

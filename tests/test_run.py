@@ -376,3 +376,70 @@ def test_a_conflicted_run_pushes_the_preserved_work_and_escalates(
     assert world.state() is TicketState.NEEDS_JEFF
     assert push.branch in (world.forge.escalation_reason(REPO, 5) or "")
     assert world.forge.pull_requests() == []
+
+
+def test_an_agent_that_exits_non_zero_after_a_commit_escalates_naming_the_exit_code(
+    world: World,
+) -> None:
+    """Exit -1 (killed after reporting) is not success: no push, no PR, the summary kept."""
+    world.runner.script_success(
+        commits=1,
+        summary="the pandas run was still going when I stopped",
+        agent_exit_code=-1,
+    )
+
+    code, _ = world.run()
+
+    reason = world.forge.escalation_reason(REPO, 5) or ""
+    assert code == 1
+    assert world.state() is TicketState.NEEDS_JEFF
+    assert "-1" in reason
+    assert "still going when I stopped" in reason
+    assert world.forge.pull_requests() == []
+    assert world.runner.pushes == []
+
+
+def test_a_series_touching_ci_escalates_with_the_files_and_patch_and_pushes_nothing(
+    world: World,
+) -> None:
+    """The App may not push workflows: the Ticket escalates naming them, patch attached."""
+    world.runner.script_success(
+        changed=("src/app.py", ".github/workflows/ci.yml", ".github/workflows/x/y.yaml")
+    )
+
+    code, _ = world.run()
+
+    reason = world.forge.escalation_reason(REPO, 5) or ""
+    assert code == 1
+    assert world.state() is TicketState.NEEDS_JEFF
+    assert ".github/workflows/ci.yml" in reason
+    assert ".github/workflows/x/y.yaml" in reason
+    assert "+++ b/.github/workflows/ci.yml" in reason
+    assert "git push failed" not in reason
+    assert world.forge.pull_requests() == []
+    assert world.runner.pushes == []
+
+
+def test_a_series_outside_ci_still_opens_its_pr(world: World) -> None:
+    """Paths that merely resemble workflow files do not trigger the CI escalation."""
+    world.runner.script_success(changed=("docs/.github/workflows.md", "src/a.py"))
+
+    world.run()
+
+    assert len(world.forge.pull_requests()) == 1
+
+
+def test_a_patch_too_big_for_a_comment_is_cut_and_names_the_host_branch(
+    world: World,
+) -> None:
+    """A huge patch is truncated, and the reason says where the full series lives."""
+    world.runner.script_success(
+        changed=(".github/workflows/ci.yml",), patch_lines=20_000
+    )
+
+    world.run()
+
+    reason = world.forge.escalation_reason(REPO, 5) or ""
+    assert len(reason) < 70_000
+    assert "truncated" in reason
+    assert "waystation/run00001" in reason
