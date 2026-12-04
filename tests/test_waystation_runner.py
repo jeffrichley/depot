@@ -24,6 +24,7 @@ from depot.runner.base import (
     AssessRequest,
     ImageBrokenError,
     ImplementRequest,
+    ResolveRequest,
     RunnerError,
     RunStarted,
     SetupFailedError,
@@ -461,3 +462,116 @@ def test_a_run_id_that_is_not_one_is_refused_before_anything_is_touched(
         runner.reap(run_id)
 
     assert fake_docker.containers() == {"c-1": "aaaa1111"}
+
+
+# --- The Resolver run kind (ticket #36) ---------------------------------------------
+
+
+def resolve_request(
+    remote: Path, head_sha: str, started: list[RunStarted]
+) -> ResolveRequest:
+    base = request(remote, [])
+    return ResolveRequest(
+        repo="o/r",
+        pr_number=9,
+        head_sha=head_sha,
+        prompt="resolve",
+        setup=None,
+        sandbox_token=base.sandbox_token,
+        fetch_url=base.fetch_url,
+        image_pin=None,
+        agent_wall=60,
+        agent_silence=60,
+        on_start=started.append,
+    )
+
+
+def conflicted_remote(remote: Path) -> str:
+    """A PR (refs/pull/9/head) made on an older main; main moved on. Returns the PR head."""
+    old = git(remote, "rev-parse", "HEAD")
+    git(remote, "switch", "--quiet", "-c", "pr")
+    (remote / "a.txt").write_text("pr\n")
+    git(remote, "add", "-A")
+    git(remote, "commit", "--quiet", "-m", "feat: the pr")
+    head = git(remote, "rev-parse", "HEAD")
+    git(remote, "update-ref", "refs/pull/9/head", head)
+    git(remote, "switch", "--quiet", "main")
+    (remote / "a.txt").write_text("main\n")
+    git(remote, "add", "-A")
+    git(remote, "commit", "--quiet", "-m", "feat: sibling")
+    assert old != git(remote, "rev-parse", "HEAD")
+    return head
+
+
+def test_a_resolver_run_starts_at_the_new_base_and_its_series_is_force_pushed(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The run is based on main's tip; its series replaces the PR branch, leased to the old head."""
+    head = conflicted_remote(remote)
+    bare = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "clone", "--bare", "--quiet", str(remote), str(bare)], check=True
+    )
+    git(bare, "update-ref", "refs/heads/depot/9-abc", head)
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: the pr", {"a.txt": "both"})],
+        outcome={"summary": "kept both"},
+    )
+    runner = make_runner(tmp_path, agent)
+    started: list[RunStarted] = []
+
+    report = runner.resolve(resolve_request(remote, head, started))
+
+    result = report.result
+    assert isinstance(result, RunSucceeded)
+    assert result.base_sha == git(remote, "rev-parse", "main")
+    assert [s.run_id for s in started] == [result.run_id]
+    assert result.preserved == f"waystation/{result.run_id}"
+    clone = tmp_path / "clones" / "o" / "r"
+    assert (
+        git(clone, "branch", "--list", "depot-resolve/9") == ""
+    )  # the input ref is dropped
+
+    pushed = runner.force_push("o/r", result.run_id, str(bare), "depot/9-abc", head)
+
+    assert git(bare, "rev-parse", "depot/9-abc") == pushed
+    assert git(bare, "merge-base", "--is-ancestor", "main", "depot/9-abc") == ""
+    assert git(clone, "branch", "--list", f"waystation/{result.run_id}") == ""
+
+
+def test_a_force_push_over_a_branch_that_moved_is_refused(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The lease: a head pushed since the run began is never overwritten."""
+    head = conflicted_remote(remote)
+    bare = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "clone", "--bare", "--quiet", str(remote), str(bare)], check=True
+    )
+    git(bare, "update-ref", "refs/heads/depot/9-abc", git(remote, "rev-parse", "main"))
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: the pr", {"a.txt": "both"})],
+        outcome={"summary": "kept both"},
+    )
+    runner = make_runner(tmp_path, agent)
+    run_id = runner.resolve(resolve_request(remote, head, [])).result.run_id
+    before = git(bare, "rev-parse", "depot/9-abc")
+
+    with pytest.raises(RunnerError):
+        runner.force_push("o/r", run_id, str(bare), "depot/9-abc", head)
+
+    assert git(bare, "rev-parse", "depot/9-abc") == before
+
+
+def test_a_pr_that_moved_since_it_was_read_is_never_resolved(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A head other than the one asked about is a runner error before anything starts."""
+    conflicted_remote(remote)
+    started: list[RunStarted] = []
+    runner = make_runner(tmp_path, ScriptedAgent(outcome={"summary": "x"}))
+
+    with pytest.raises(RunnerError):
+        runner.resolve(resolve_request(remote, "0" * 40, started))
+
+    assert started == []

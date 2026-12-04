@@ -71,3 +71,36 @@ def fetch_pull_head(clone: Path, url: str, number: int, sha: str) -> None:
     head = _git(clone, "rev-parse", "FETCH_HEAD")
     if head != sha:
         raise RunnerError(f"PR #{number} head is {head[:12]}, not {sha[:12]}")
+
+
+def force_push_run(
+    clone: Path, url: str, run_id: str, branch: str, expect_sha: str
+) -> str:
+    """Force-push `waystation/<run_id>` over `branch`, if `branch` is still `expect_sha`.
+
+    The lease keeps a head that moved meanwhile from being overwritten. Returns the
+    pushed tip and drops the local ref.
+    """
+    local = f"waystation/{run_id}"
+    tip = _git(clone, "rev-parse", f"refs/heads/{local}")
+    _git(
+        clone,
+        "push",
+        "--quiet",
+        f"--force-with-lease=refs/heads/{branch}:{expect_sha}",
+        url,
+        f"refs/heads/{local}:refs/heads/{branch}",
+    )
+    _git(clone, "branch", "-D", local)
+    return tip
+
+
+def save_pull_head(clone: Path, url: str, number: int, sha: str, branch: str) -> None:
+    """Keep a PR's head, which must be exactly `sha`, as host branch `branch`."""
+    fetch_pull_head(clone, url, number, sha)
+    _git(clone, "branch", "--force", branch, sha)
+
+
+def drop_branch(clone: Path, branch: str) -> None:
+    """Delete host branch `branch` if it exists."""
+    _git(clone, "branch", "-D", branch)

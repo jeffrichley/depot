@@ -29,6 +29,11 @@ class ImplementOutcome(BaseModel):
     summary: str
 
 
+def resolve_branch(pr_number: int) -> str:
+    """The host branch a Resolver run finds the PR's commits on, in its workspace too."""
+    return f"depot-resolve/{pr_number}"
+
+
 class RunnerError(Exception):
     """The Runner could not start a run at all (no image, preflight failed).
 
@@ -109,6 +114,44 @@ class AssessReport:
     model: str | None = None  # the model the init line says actually ran
 
 
+class ResolveOutcome(BaseModel):
+    """What the Resolver agent reports back: how it settled each conflict."""
+
+    summary: str
+
+
+@dataclass(frozen=True)
+class ResolveRequest:
+    """One Resolver run: the PR's commits replayed onto the newest base.
+
+    The run starts at the base's tip with the PR's head as an extra ref, so the agent
+    cherry-picks `{base}..{branch}` into a linear series. `on_start` is called with the
+    run id before any sandbox exists (the resolver comment is written there); raising
+    from it aborts the run.
+    """
+
+    repo: str
+    pr_number: int
+    head_sha: str  # the PR head the run replays; any other head refuses to run
+    prompt: str
+    setup: str | None
+    sandbox_token: Token
+    fetch_url: str = field(repr=False)
+    image_pin: str | None
+    agent_wall: int
+    agent_silence: int
+    on_start: Callable[[RunStarted], None]
+
+
+@dataclass(frozen=True)
+class ResolveReport:
+    """The Resolver run's result plus what Depot's hooks saw, as for `ImplementReport`."""
+
+    result: RunResult[ResolveOutcome]
+    leftovers: tuple[str, ...] = ()
+    limit_message: str | None = None
+
+
 @dataclass(frozen=True)
 class Reaped:
     """What `Runner.reap` removed for one run id."""
@@ -156,5 +199,26 @@ class Runner(Protocol):
 
         Raises:
             RunnerError: Nothing could start (no image, the head is not fetchable).
+        """
+        ...
+
+    def resolve(self, request: ResolveRequest) -> ResolveReport:
+        """Replay a PR's commits onto the newest base in a sandbox and report how it went.
+
+        Raises:
+            RunnerError: Nothing could start (no image, the head is not fetchable, or
+                it is not exactly `request.head_sha`).
+        """
+        ...
+
+    def force_push(
+        self, repo: str, run_id: str, url: str, branch: str, expect_sha: str
+    ) -> str:
+        """Force-push the run's series to `branch`, only if it still sits at `expect_sha`.
+
+        Returns the pushed head's SHA and drops the local ref.
+
+        Raises:
+            RunnerError: The push failed, or `branch` moved since `expect_sha`.
         """
         ...

@@ -24,6 +24,9 @@ from depot.runner.base import (
     ImplementReport,
     ImplementRequest,
     Reaped,
+    ResolveOutcome,
+    ResolveReport,
+    ResolveRequest,
     RunnerError,
     RunStarted,
     SetupFailedError,
@@ -49,6 +52,26 @@ class Push:
     branch: str
 
 
+@dataclass(frozen=True)
+class ForcePush:
+    """A force-push the runner was asked to make."""
+
+    repo: str
+    run_id: str
+    url: str
+    branch: str
+    expect_sha: str
+
+
+@dataclass
+class _ScriptedResolve:
+    """One scripted Resolver run: its result, and what its force-push does."""
+
+    build: Callable[[str], ResolveReport]
+    head: str
+    lands: Callable[[], None] | None
+
+
 @dataclass
 class FakeRunner:
     """Plays back the next scripted result; records what it was asked."""
@@ -62,6 +85,11 @@ class FakeRunner:
     _assess_script: list[Callable[[AssessRequest], AssessReport]] = field(
         default_factory=list
     )
+    resolve_requests: list[ResolveRequest] = field(default_factory=list)
+    force_pushes: list[ForcePush] = field(default_factory=list)
+    _resolve_script: list[_ScriptedResolve] = field(default_factory=list)
+    _resolve_heads: dict[str, _ScriptedResolve] = field(default_factory=dict)
+    _resolve_unavailable: str | None = None
     _unavailable: str | None = None
     _assess_unavailable: str | None = None
     _runs: int = 0
@@ -237,6 +265,54 @@ class FakeRunner:
         """Every Assessor run fails to start at all; implement runs are unaffected."""
         self._assess_unavailable = message
 
+    # --- Scripting the Resolver ---
+
+    def script_resolve(
+        self,
+        *,
+        commits: int = 1,
+        head: str = "resolved-head",
+        lands: Callable[[], None] | None = None,
+        summary: str = "Resolved the conflicts.",
+    ) -> None:
+        """The next Resolver run succeeds with `commits` commits (none means no series).
+
+        Its force-push calls `lands` (the test's stand-in for GitHub seeing the new
+        branch) and reports `head` as the pushed tip.
+        """
+
+        def build(run_id: str) -> ResolveReport:
+            result = RunSucceeded(
+                run_id=run_id,
+                name=None,
+                base_sha="b" * 40,
+                elapsed={"agent": 60.0},
+                agent=_agent_exit(60.0, 0.4, 5),
+                series=Series(commits=commits, salvaged=False),
+                preserved=f"waystation/{run_id}" if commits else None,
+                outcome=ResolveOutcome(summary=summary),
+            )
+            return ResolveReport(result=result)
+
+        self._resolve_script.append(_ScriptedResolve(build, head, lands))
+
+    def script_resolve_failure(
+        self, stage: Stage = "agent", failure: Failure | None = None
+    ) -> None:
+        """The next Resolver run fails at `stage` (the agent exiting non-zero by default)."""
+        what = failure or AgentExited(exit_code=1, stdout_tail="", stderr_tail="boom")
+        self._resolve_script.append(
+            _ScriptedResolve(
+                lambda run_id: ResolveReport(result=_failed(run_id, stage, what)),
+                "",
+                None,
+            )
+        )
+
+    def script_resolve_unavailable(self, message: str) -> None:
+        """Every Resolver run fails to start at all; other runs are unaffected."""
+        self._resolve_unavailable = message
+
     # --- The Runner seam ---
 
     def implement(self, request: ImplementRequest) -> ImplementReport:
@@ -265,6 +341,34 @@ class FakeRunner:
         if not self._assess_script:
             self.script_assess_failure()
         return self._assess_script.pop(0)(request)
+
+    def resolve(self, request: ResolveRequest) -> ResolveReport:
+        """Call `on_start` as the run-start hook would, then play the next Resolver run."""
+        self.resolve_requests.append(request)
+        if self._resolve_unavailable is not None:
+            raise RunnerError(self._resolve_unavailable)
+        self._runs += 1
+        run_id = f"res{self._runs:05d}"
+        try:
+            request.on_start(RunStarted(run_id=run_id, image=self.image))
+        except Exception as exc:
+            hook = HookRaised(hook="run_start", function="on_start", exception=exc)
+            return ResolveReport(result=_failed(run_id, "workspace", hook))
+        if not self._resolve_script:
+            self.script_resolve()
+        scripted = self._resolve_script.pop(0)
+        self._resolve_heads[run_id] = scripted
+        return scripted.build(run_id)
+
+    def force_push(
+        self, repo: str, run_id: str, url: str, branch: str, expect_sha: str
+    ) -> str:
+        """Record the push, let the scripted run land it, and return its pushed head."""
+        self.force_pushes.append(ForcePush(repo, run_id, url, branch, expect_sha))
+        scripted = self._resolve_heads[run_id]
+        if scripted.lands is not None:
+            scripted.lands()
+        return scripted.head
 
     def check_image(self, image_pin: str | None) -> None:  # noqa: ARG002
         """Fail as `implement` would when there is no image."""
