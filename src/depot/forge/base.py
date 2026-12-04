@@ -126,6 +126,8 @@ class RunningTicket(BaseModel):
     repo: str
     number: int
     claim: Claim
+    # When the claim was made; `depot status` shows the elapsed time.
+    since: datetime | None = None
 
 
 class PullRequest(BaseModel):
@@ -299,6 +301,29 @@ class RepoCounts(BaseModel):
             for tier, counts in self.by_tier.items()
             if tier is not Tier.T2
         )
+
+
+# --- depot status (ticket #39): what waits on Jeff ------------------------------------
+
+
+class EscalationKind(StrEnum):
+    """What was escalated: a Ticket (its attempt ended) or a pull request (T2)."""
+
+    TICKET = "ticket"
+    PULL_REQUEST = "pull_request"
+
+
+class Escalation(BaseModel):
+    """One open Escalation, with the exact GitHub action that clears it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repo: str
+    number: int
+    kind: EscalationKind
+    title: str
+    url: str
+    action: str
 
 
 class TicketContext(BaseModel):
@@ -583,6 +608,16 @@ class Forge(Protocol):
 
     def conflicting_siblings(self, pr: PullRequestRef) -> list[Sibling]:
         """The PRs merged into `pr`'s base since `pr` was opened, newest first."""
+
+    # --- depot status (ticket #39) ---
+
+    def escalations(self, repo: str) -> list[Escalation]:
+        """Every open Escalation in `repo`: Tickets and pull requests routed to Jeff.
+
+        Each carries the GitHub action that clears it. Depot's own "image broken"
+        issues are not here: `image_broken_issue` reports those.
+        """
+        ...
 
     # --- Pause tripwire (ticket #38) ---
 

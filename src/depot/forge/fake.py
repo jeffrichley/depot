@@ -13,6 +13,8 @@ from depot.forge.base import (
     Claim,
     Classification,
     DetectedRevert,
+    Escalation,
+    EscalationKind,
     FileChange,
     ForgeError,
     GateReport,
@@ -96,6 +98,7 @@ class FakeForge:
         # Dispatch (ticket #27)
         self._issues: dict[tuple[str, int], TicketDetail] = {}
         self._claims: dict[tuple[str, int], Claim] = {}
+        self._claimed_at: dict[tuple[str, int], datetime] = {}
         self._prs: list[PullRequest] = []
         self._pr_escalated: set[int] = set()
         self._pr_titles: dict[int, str] = {}
@@ -256,6 +259,7 @@ class FakeForge:
         if ticket.state is not TicketState.UNCLAIMED:
             raise AlreadyClaimedError(f"{repo}#{number} is {ticket.state.value}")
         self._claims[key] = claim
+        self._claimed_at[key] = self._clock()
         self._set_state(repo, number, TicketState.RUNNING)
         if edit := self._edits_on_claim.pop(key, None):
             current = self._ticket(repo, number)
@@ -662,12 +666,18 @@ class FakeForge:
     def set_claim(self, repo: str, number: int, claim: Claim) -> None:
         """Record `claim` as the live claim on a running Ticket, as a past host left it."""
         self._claims[(repo, number)] = claim
+        self._claimed_at[(repo, number)] = self._clock()
 
     def running_tickets(self, repo: str) -> list[RunningTicket]:
         """Running Tickets that have a claim on record."""
         self._require_installed(repo)
         return [
-            RunningTicket(repo=repo, number=number, claim=self._claims[(repo, number)])
+            RunningTicket(
+                repo=repo,
+                number=number,
+                claim=self._claims[(repo, number)],
+                since=self._claimed_at.get((repo, number)),
+            )
             for (issue_repo, number), issue in self._issues.items()
             if issue_repo == repo
             and issue.state is TicketState.RUNNING
@@ -869,6 +879,37 @@ class FakeForge:
     def is_marked_resolved(self, pr: PullRequestRef) -> bool:
         """True when the PR carries the resolved mark."""
         return pr.number in self._resolved
+
+    # --- depot status (ticket #39) ---
+
+    def escalations(self, repo: str) -> list[Escalation]:
+        """Escalated Tickets and T2 pull requests of `repo`."""
+        self._require_installed(repo)
+        found = [
+            Escalation(
+                repo=repo,
+                number=number,
+                kind=EscalationKind.TICKET,
+                title=self._issues[(repo, number)].title,
+                url=f"https://fake.example/{repo}/issues/{number}",
+                action="remove the needs-jeff label to put it back in line",
+            )
+            for (issue_repo, number), issue in self._issues.items()
+            if issue_repo == repo and issue.state is TicketState.NEEDS_JEFF
+        ]
+        found.extend(
+            Escalation(
+                repo=repo,
+                number=pr.number,
+                kind=EscalationKind.PULL_REQUEST,
+                title=self._pr_titles.get(pr.number, ""),
+                url=pr.url,
+                action="review it, then merge or close it",
+            )
+            for pr in self._prs
+            if pr.repo == repo and pr.number in self._pr_escalated
+        )
+        return found
 
     # --- Pause tripwire (ticket #38) ---
 

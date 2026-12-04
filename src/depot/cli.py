@@ -45,6 +45,7 @@ from depot.reverts import RevertScanStep
 from depot.runner.base import RunnerError
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
+from depot.status import Status, build_status, parse_since
 from depot.upgrade import UpgradeError, upgrade_host
 from depot.watch import (
     AlreadyWatchingError,
@@ -563,3 +564,169 @@ def upgrade(
         typer.echo("restart `depot watch` yourself")
     else:
         typer.echo(f"restarted the daemon through {result.restarted}")
+
+
+# --- depot status (ticket #39) ----------------------------------------------------------
+
+
+def _ago(then: datetime | None, now: datetime) -> str:
+    if then is None:
+        return "never"
+    return f"{_span(int((now - then).total_seconds()))} ago"
+
+
+def _span(seconds: int) -> str:
+    minutes, secs = divmod(max(seconds, 0), 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
+
+
+def _render_status(result: Status, now: datetime) -> None:
+    console = Console()
+    host = result.host
+    daemon = "up" if host.daemon_up else "down"
+    if host.daemon_pid is not None:
+        daemon += f" (pid {host.daemon_pid})"
+    table = Table("host", "daemon", "image", "last poll", "limit", "webhook")
+    limit = (
+        f"until {host.limit_wait_until:%Y-%m-%d %H:%M} UTC"
+        if host.limit_wait_until
+        else "none"
+    )
+    if host.webhook_port is None:
+        hook = "off"
+    else:
+        hook = f"port {host.webhook_port}, last {_ago(host.last_webhook_delivery, now)}"
+    table.add_row(
+        host.host,
+        daemon,
+        host.image_tag or "none",
+        _ago(host.last_poll, now),
+        limit,
+        hook,
+    )
+    console.print("[bold]Host[/bold]")
+    console.print(table)
+
+    running = Table("repo", "ticket", "phase", "elapsed")
+    for r in result.running:
+        elapsed = "" if r.elapsed_seconds is None else _span(r.elapsed_seconds)
+        running.add_row(r.repo, f"#{r.number}", r.phase.value, elapsed)
+    console.print("[bold]Running[/bold]")
+    console.print(running)
+
+    waiting = Table("kind", "repo", "item", "title", "link", "action")
+    for w in result.waiting:
+        waiting.add_row(w.kind.value, w.repo, w.ref, w.title, w.url, w.action)
+    console.print("[bold]Waiting on Jeff[/bold]")
+    console.print(waiting)
+
+    lanes = Table("repo", "position", "PR", "ticket", "state")
+    for e in result.lanes:
+        lanes.add_row(
+            e.repo,
+            str(e.position),
+            f"#{e.pr}",
+            f"#{e.ticket}",
+            "merging" if e.merging else "queued",
+        )
+    console.print("[bold]Merge lanes[/bold]")
+    console.print(lanes)
+
+    counts = Table(
+        "repo",
+        "tier",
+        "merged",
+        "reverts",
+        "incidents",
+        "over-escalation",
+        "resolved (struck)",
+        "clean (struck)",
+        "conflicts",
+    )
+    for c in result.counts:
+        for tier, t in c.by_tier.items():
+            counts.add_row(
+                c.repo,
+                tier.upper(),
+                str(t.merged),
+                str(t.reverts),
+                str(t.incidents),
+                str(t.over_escalation),
+                f"{t.resolved_merged} ({t.resolved_struck})",
+                f"{t.clean_merged} ({t.clean_struck})",
+                str(t.resolved_merged),  # a conflict is what sends a PR to the Resolver
+            )
+    console.print("[bold]Counts[/bold]")
+    console.print(counts)
+    for error in result.errors:
+        typer.echo(f"warning: could not read {error}", err=True)
+
+
+def _sandbox_image_tag(pin: str | None) -> str | None:
+    """The image runs would use now, read from Docker; None when there is none."""
+    sandbox_image.prepare_docker_env()
+    try:
+        return sandbox_image.select_image(sandbox_image.list_images(), pin).tag
+    except sandbox_image.ImageError:
+        return None
+
+
+@app.command()
+def status(  # noqa: PLR0913, PLR0917 - the options of one command
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+    repo: Annotated[
+        str | None, typer.Option("--repo", help="Only this Watch list repo.")
+    ] = None,
+    since: Annotated[
+        str, typer.Option("--since", help="Count window, such as 30d, 12h or 2w.")
+    ] = "30d",
+    as_json: Annotated[bool, typer.Option("--json", help="Machine output.")] = False,
+    exit_code_flag: Annotated[
+        bool,
+        typer.Option("--exit-code", help="Exit 1 when something waits on Jeff."),
+    ] = False,
+) -> None:
+    """Show host health, running Tickets, what waits on Jeff, Merge lanes and counts.
+
+    Reads GitHub and Docker directly, so it works with the daemon down. Exit 0 on a
+    status, 1 with `--exit-code` when something waits on Jeff, 2 when the host config or
+    an option is invalid.
+    """
+    try:
+        host = load_host_config(resolve_config_path(config))
+        window = parse_since(since)
+        if repo is not None:
+            if repo not in host.repos:
+                raise ConfigError(f"{repo} is not on the Watch list")
+            host = host.model_copy(update={"repos": (repo,)})
+        services = _services(ctx)
+    except (ConfigError, ValueError) as error:
+        if as_json:
+            typer.echo(json.dumps({"ok": False, "error": str(error)}))
+        else:
+            typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+    now = (services.clock or _real_clock)()
+    result = build_status(
+        host=host,
+        forge=services.forge,
+        host_state=services.host_state or FileHostState(),
+        host_name=services.host_name or socket.gethostname(),
+        lock_path=services.lock_path or default_lock_path(),
+        image_tag=_sandbox_image_tag(host.image_pin),
+        now=now,
+        window=window,
+    )
+    if as_json:
+        typer.echo(result.model_dump_json())
+    else:
+        _render_status(result, now)
+    if exit_code_flag and result.waits_on_jeff:
+        raise typer.Exit(1)

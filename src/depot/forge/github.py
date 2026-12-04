@@ -27,6 +27,8 @@ from depot.forge.base import (
     Claim,
     Classification,
     DetectedRevert,
+    Escalation,
+    EscalationKind,
     FileChange,
     ForgeError,
     GateReport,
@@ -117,6 +119,11 @@ query($owner: String!, $name: String!, $running: [String!]) {
 
 def _label_names(node: dict[str, Any]) -> list[str]:
     return [label["name"] for label in node["labels"]["nodes"]]
+
+
+def _label_names_rest(issue: dict[str, Any]) -> list[str]:
+    """Label names on a REST issue payload."""
+    return [label["name"] for label in issue["labels"]]
 
 
 def _parent_has_work(parent: dict[str, Any] | None, number: int) -> bool:
@@ -597,26 +604,34 @@ class GitHubForge:
             for issue in batch:
                 if "pull_request" in issue:
                     continue
-                claim = self._winning_claim(repo, int(issue["number"]))
-                if claim is not None:
+                won = self._winning_claim(repo, int(issue["number"]))
+                if won is not None:
                     found.append(
                         RunningTicket(
-                            repo=repo, number=int(issue["number"]), claim=claim
+                            repo=repo,
+                            number=int(issue["number"]),
+                            claim=won[0],
+                            since=won[1],
                         )
                     )
             if len(batch) < PAGE:
                 return found
             page += 1
 
-    def _winning_claim(self, repo: str, number: int) -> Claim | None:
+    def _winning_claim(
+        self, repo: str, number: int
+    ) -> tuple[Claim, datetime | None] | None:
+        """The oldest live claim and when its comment was made."""
         for comment in self._live_claims(repo, number)[:1]:
             matched = CLAIM_JSON.search(comment["body"])
             if matched is None:
                 return None
             try:
-                return Claim.model_validate_json(matched.group(1))
+                claim = Claim.model_validate_json(matched.group(1))
             except ValueError:
                 return None
+            made = comment.get("created_at")
+            return claim, datetime.fromisoformat(made) if made else None
         return None
 
     def move_to_review(self, repo: str, number: int) -> None:
@@ -677,6 +692,47 @@ class GitHubForge:
             },
         ).json()
         return str(created["html_url"])
+
+    # --- depot status (ticket #39) --------------------------------------------------
+
+    def escalations(self, repo: str) -> list[Escalation]:
+        """Open issues and PRs labelled needs-jeff, except the image-broken issues."""
+        found: list[Escalation] = []
+        page = 1
+        while True:
+            batch: list[dict[str, Any]] = self._call(
+                "GET",
+                repo,
+                f"/issues?state=open&labels={quote(LABEL_NEEDS_JEFF, safe='')}"
+                f"&per_page={PAGE}&page={page}",
+                f"list the Escalations on {repo}",
+            ).json()
+            for issue in batch:
+                if LABEL_IMAGE_BROKEN in _label_names_rest(issue):
+                    continue
+                is_pr = "pull_request" in issue
+                found.append(
+                    Escalation(
+                        repo=repo,
+                        number=int(issue["number"]),
+                        kind=(
+                            EscalationKind.PULL_REQUEST
+                            if is_pr
+                            else EscalationKind.TICKET
+                        ),
+                        title=str(issue["title"]),
+                        url=str(issue["html_url"]),
+                        action=(
+                            "review the PR, then merge or close it"
+                            if is_pr
+                            else f"remove the `{LABEL_NEEDS_JEFF}` label to put "
+                            "it back in line"
+                        ),
+                    )
+                )
+            if len(batch) < PAGE:
+                return found
+            page += 1
 
     # --- Bar (ticket #29) -----------------------------------------------------------
 
