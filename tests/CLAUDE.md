@@ -5,9 +5,12 @@ cite the rule by its bold name. They sit on the handbook's `testing.md`, whose t
 rules hold here: **never test third-party code**, and **every layer alone with its
 neighbours mocked or faked, then integration on top**.
 
-- **Drive the CLI.** A test runs `depot` through the `cli` fixture and observes what a
-  user could: the exit code, the output, the files written. Internal functions stay free
-  to change.
+- **Drive the CLI or a whole poll.** A test runs `depot` through the `cli` fixture, or
+  runs a whole daemon poll or command, with the two seams faked (`FakeForge`,
+  `FakeRunner`), and observes what a user could: the exit code, the output, the files
+  written, the state the Forge holds. Internal functions stay free to change. Pure units
+  (the Selector, path classification, suppression detection, verdict to Tier, the PR
+  title, config parsing) may be tested directly.
 - **Assert on meaning, not prose.** Pin the fact a user relies on: an exit code, a
   refusal's kind, a value in a file or in `--json` output. When text is the fact, match
   the shortest fragment that identifies it, never a sentence.
