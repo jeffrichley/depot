@@ -1,7 +1,7 @@
 """A stand-in `docker` executable for the image tests (see the `fake_docker` fixture).
 
 It speaks only the few commands Depot sends. State lives in `$FAKE_DOCKER_STATE`:
-`images.json` (the images), `calls.json` (the DOCKER_CONFIG each call saw) and an
+`images.json` (the images), `containers.json` (container id to run id), `calls.json` (the DOCKER_CONFIG each call saw) and an
 optional `scenario.json` (`{"plugins": [...], "plugin_errors": [...]}` for the init line).
 """
 
@@ -80,5 +80,16 @@ elif args[0] == "run":
         if scenario.get("plugin_errors"):
             init["plugin_errors"] = scenario["plugin_errors"]
         print(json.dumps(init))
+elif args[0] == "ps":
+    wanted = args[args.index("--filter") + 1].split("=", 2)[2]
+    for container, run_id in load("containers.json", {}).items():
+        if run_id == wanted:
+            print(container)
+elif args[0] == "rm":
+    held = load("containers.json", {})
+    for container in args[3:]:
+        held.pop(container, None)
+        print(container)
+    save("containers.json", held)
 else:
     sys.exit(f"fake docker: unsupported {args}")

@@ -400,3 +400,38 @@ def test_a_ticket_context_has_its_title_and_no_brief_until_one_is_commented(
     assert context.title
     assert context.brief is None
     assert context.parent_title is None
+
+
+# --- The watch daemon (ticket #34) ---------------------------------------------------
+
+
+def test_a_running_ticket_is_listed_with_the_claim_that_holds_it(world: World) -> None:
+    """Running Tickets come back with the host and run id their claim recorded."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim(run_id="abcd9999"))
+
+    running = {t.number: t for t in world.forge.running_tickets(world.repo)}
+
+    assert running[number].claim.run_id == "abcd9999"
+    assert running[number].claim.host == sample_claim().host
+
+
+def test_an_escalated_ticket_is_no_longer_listed_as_running(world: World) -> None:
+    """Ending an attempt takes the Ticket out of the running list."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    world.forge.escalate_ticket(world.repo, number, "gave up")
+
+    assert number not in {t.number for t in world.forge.running_tickets(world.repo)}
+
+
+def test_moving_a_running_ticket_to_review_ends_its_attempt(world: World) -> None:
+    """A Ticket whose PR is already open goes to review and stops counting as running."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    before = world.forge.count_running(world.repo)
+
+    world.forge.move_to_review(world.repo, number)
+
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
+    assert world.forge.count_running(world.repo) == before - 1

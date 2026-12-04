@@ -8,6 +8,7 @@ local folder plays the GitHub remote.
 import json
 import os
 import subprocess
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from waystation import ClaudeCode, NoSandbox, RunFailed, RunSucceeded
 from waystation.results import HookRaised
 from waystation.testing import ScriptedAgent, ScriptedCommit
 
+from conftest import FakeDocker
 from depot.forge.base import Token
 from depot.image import Image
 from depot.runner.base import (
@@ -421,3 +423,41 @@ def test_the_assessor_agent_is_read_only_and_never_bypasses_permissions() -> Non
     denied = argv[argv.index("--disallowedTools") + 1 :]
     assert {"Edit", "Write", "NotebookEdit", "WebFetch"} <= set(denied)
     assert "bypassPermissions" not in argv
+
+
+# --- reap (ticket #34) ---------------------------------------------------------------
+
+
+def test_reaping_a_run_removes_only_its_container_and_workspace(
+    tmp_path: Path, fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another run's sandbox and temp workspace survive a reap of `aaaa1111`."""
+    temp = tmp_path / "tmp"
+    mine, theirs = temp / "waystation-aaaa1111-x", temp / "waystation-bbbb2222-y"
+    mine.mkdir(parents=True)
+    theirs.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    fake_docker.add_container("c-mine", "aaaa1111")
+    fake_docker.add_container("c-theirs", "bbbb2222")
+    runner = WaystationRunner(root=tmp_path / "clones", agent=ScriptedAgent())
+
+    reaped = runner.reap("aaaa1111")
+
+    assert (reaped.containers, reaped.workspaces) == (1, 1)
+    assert fake_docker.containers() == {"c-theirs": "bbbb2222"}
+    assert not mine.exists()
+    assert theirs.exists()
+
+
+@pytest.mark.parametrize("run_id", ["", "*", "../x", "AAAA1111", "a" * 40])
+def test_a_run_id_that_is_not_one_is_refused_before_anything_is_touched(
+    tmp_path: Path, fake_docker: FakeDocker, run_id: str
+) -> None:
+    """A claim comment cannot smuggle a glob or a filter in as a run id."""
+    fake_docker.add_container("c-1", "aaaa1111")
+    runner = WaystationRunner(root=tmp_path / "clones", agent=ScriptedAgent())
+
+    with pytest.raises(RunnerError):
+        runner.reap(run_id)
+
+    assert fake_docker.containers() == {"c-1": "aaaa1111"}

@@ -46,6 +46,17 @@ class FakeDocker:
         calls = json.loads((self.state / "calls.json").read_text())
         return {call["docker_config"] for call in calls}
 
+    def add_container(self, container: str, run_id: str) -> None:
+        """Put a sandbox container for `run_id` on the host."""
+        path = self.state / "containers.json"
+        held = json.loads(path.read_text()) if path.exists() else {}
+        path.write_text(json.dumps({**held, container: run_id}))
+
+    def containers(self) -> dict[str, str]:
+        """The sandbox containers still on the host, by id to run id."""
+        path = self.state / "containers.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
     def script_init_line(self, **scenario: object) -> None:
         """Make the next smoke checks print an init line with this plugin scenario."""
         (self.state / "scenario.json").write_text(json.dumps(scenario))

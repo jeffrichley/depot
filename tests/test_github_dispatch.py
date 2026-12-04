@@ -61,6 +61,9 @@ class FakeIssues:
                     "repositories": [{"name": n} for n in body["repositories"]],
                 },
             )
+        if path == f"/repos/{REPO}/issues" and method == "GET":
+            running = "depot:running" in self.labels
+            return httpx.Response(200, json=[{"number": 5}] if running else [])
         if path == f"/repos/{REPO}/issues/5" and method == "GET":
             return httpx.Response(
                 200,
@@ -226,6 +229,30 @@ def test_an_open_pr_is_found_by_the_ticket_branch_prefix(
 
     assert found is not None
     assert found.number == 2
+
+
+def test_running_tickets_carry_the_oldest_live_claim(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """The claim read back is the one that holds the Ticket, parsed from its comment."""
+    forge.claim_ticket(REPO, 5, claim("aaaa1111"))
+    issues.add_comment(
+        "<!-- depot -->\n<!-- depot:claim run=bbbb2222 -->\n```json\nnot json\n```"
+    )
+
+    [running] = forge.running_tickets(REPO)
+
+    assert (running.number, running.claim.run_id) == (5, "aaaa1111")
+
+
+def test_a_running_ticket_with_an_unreadable_claim_is_left_out(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """When whose Ticket it is cannot be told, it is not reported as anyone's."""
+    issues.labels = ["depot:running"]
+    issues.add_comment("<!-- depot -->\n<!-- depot:claim run=bbbb2222 -->\nno json")
+
+    assert forge.running_tickets(REPO) == []
 
 
 PR = PullRequestRef(repo=REPO, number=5)

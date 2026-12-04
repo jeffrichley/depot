@@ -5,9 +5,11 @@ and Gate config. Docker and the image smoke check arrive with the image manager.
 """
 
 from collections.abc import Callable
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 
 from pydantic import BaseModel
 
@@ -15,6 +17,7 @@ from depot.config import ConfigError, HostConfig, parse_repo_config
 from depot.forge.base import AppNotInstalledError, Forge, ForgeError
 from depot.hoststate import HostState
 from depot.runner.base import Runner
+from depot.watch import Wake
 
 
 class Status(StrEnum):
@@ -45,6 +48,10 @@ class Services:
     # Run failure handling (ticket #28): the host's memory and its clock, else the real ones.
     host_state: HostState | None = None
     clock: Callable[[], datetime] | None = None
+    # `depot watch` (ticket #34): where runs execute, what the daemon sleeps on, its lock.
+    executor: Executor | None = None
+    wake: Wake | None = None
+    lock_path: Path | None = None
 
 
 def exit_code(results: list[CheckResult]) -> int:
