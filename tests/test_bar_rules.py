@@ -103,6 +103,13 @@ def test_depot_toml_globs_replace_the_defaults_for_their_tier() -> None:
     assert classify_path("README.md", config).category is Category.T0
 
 
+def test_depot_toml_stays_protected_whatever_list_a_repo_gives() -> None:
+    """A repo cannot make its own depot.toml editable by listing other globs."""
+    config = parse_repo_config('[paths]\nprotected = ["secrets/**"]\n')
+
+    assert classify_path("depot.toml", config).category is Category.PROTECTED
+
+
 @pytest.mark.parametrize("kind", ["binary", "symlink", "submodule", "mode_changed"])
 def test_binaries_symlinks_submodules_and_mode_changes_are_protected(
     kind: str,

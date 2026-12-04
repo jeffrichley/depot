@@ -58,6 +58,8 @@ DEFAULT_PROTECTED = (
     "CHANGELOG.md",
     "depot.toml",
 )
+# Protected whatever list a repo gives: a repo cannot unlock the file that sets the rules.
+ALWAYS_PROTECTED = "depot.toml"
 DEFAULT_T0 = ("README.md", "GLOSSARY.md", "CONTEXT.md", "docs/**")
 DEFAULT_T0_MAX_LINES = 400
 
@@ -108,8 +110,9 @@ class RepoConfig(BaseModel):
 
     @property
     def protected(self) -> tuple[str, ...]:
-        """The Protected path globs in force."""
-        return self.paths.protected
+        """The Protected path globs in force: the repo's own, plus `depot.toml` itself."""
+        listed = self.paths.protected
+        return listed if ALWAYS_PROTECTED in listed else (*listed, ALWAYS_PROTECTED)
 
     @property
     def t0(self) -> tuple[str, ...]:

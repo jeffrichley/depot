@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from depot.config import (
+    ALWAYS_PROTECTED,
     DEFAULT_PROTECTED,
     DEFAULT_T0,
     ConfigError,
@@ -128,7 +129,7 @@ t0 = ["notes/**"]
 """
     )
 
-    assert config.protected == ("secrets/**",)
+    assert config.protected == ("secrets/**", ALWAYS_PROTECTED)
     assert config.t0 == ("notes/**",)
     assert config.t0_max_lines == 100
     assert config.auto_merge is False
