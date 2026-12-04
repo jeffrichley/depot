@@ -73,6 +73,8 @@ elif args[0] == "run":
     command = args[args.index(ref) + 1 :]
     labels = images[ref]["Config"]["Labels"]
     scenario = load("scenario.json", {})
+    if command[:2] == ["sh", "-c"] and "drill-sergeant" in command[2]:
+        sys.exit(1 if scenario.get("guide_missing") else 0)
     if command[:2] == ["claude", "--version"]:
         print(f"{labels['depot.claude-code-version']} (Claude Code)")
     else:

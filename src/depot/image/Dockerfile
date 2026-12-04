@@ -55,5 +55,26 @@ RUN test -n "$PLUGIN_VERSION" \
  && claude plugin marketplace add mattpocock/skills \
  && claude plugin install mattpocock-skills@mattpocock
 
+# pytest-drill-sergeant's agent guide, so the implementer writes tests to the rules the Bar
+# checks. Pinned by hand to a full commit SHA (handbook infrastructure.md, "In-house tool
+# pins"); Renovate does not move it. The guide lives outside any auto-loaded skill folder
+# and ~/.claude/CLAUDE.md sends Claude to it only in a repo with a pyproject.toml, so a
+# non-Python repo is untouched. `--install` writes into the current directory's repo, so
+# it runs in a scratch one and the guide is moved out.
+# drill-sergeant@c16f041 (main, 2026-12-04)
+ARG DRILL_SERGEANT_REF=c16f0412e719f79f05f01dc6025ac3e2cd63e0eb
+RUN set -eu; \
+    uv tool install "git+https://github.com/jeffrichley/pytest-drill-sergeant@${DRILL_SERGEANT_REF}"; \
+    scratch="$(mktemp -d)"; cd "$scratch"; touch CLAUDE.md; \
+    drill-sergeant agent-guide --install; \
+    mkdir -p /home/agent/.claude/drill-sergeant; \
+    mv .claude/skills/drill-sergeant/SKILL.md /home/agent/.claude/drill-sergeant/SKILL.md; \
+    printf '%s\n' \
+      '## Tests: drill-sergeant (Python repos only)' \
+      '' \
+      'If the repo has a pyproject.toml, read /home/agent/.claude/drill-sergeant/SKILL.md before you write or change a test: the Bar checks tests with pytest-drill-sergeant. In any other repo, ignore this section.' \
+      > /home/agent/.claude/CLAUDE.md; \
+    cd /; rm -rf "$scratch"
+
 LABEL depot.claude-code-version="$CLAUDE_CODE_VERSION" \
       depot.plugin-version="$PLUGIN_VERSION"

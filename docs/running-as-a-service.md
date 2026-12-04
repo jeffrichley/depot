@@ -93,4 +93,4 @@ launchd stops a job with SIGTERM, which does not let Tickets finish; the next st
 
 ## The daily image refresh
 
-The daemon checks once a day for a newer Claude Code or Pocock plugin. If one is found it builds and smoke-checks a new `depot-sandbox` image in the background; new claims switch to it only after the check passes, and running Tickets finish on the image they started with. A failed build or check keeps the old image and logs, with no Escalation. Set `image_pin` in the host config to a tag from `depot image list` to stop the refresh and pin that image.
+The daemon checks once a day for a newer Claude Code or Pocock plugin. If one is found it builds and smoke-checks a new `depot-sandbox` image (Claude Code version, the drill-sergeant agent guide, the plugin in the init line) in the background; new claims switch to it only after the check passes, and running Tickets finish on the image they started with. A failed build or check keeps the old image and logs, with no Escalation. Set `image_pin` in the host config to a tag from `depot image list` to stop the refresh and pin that image.
