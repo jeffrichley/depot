@@ -6,6 +6,7 @@ a Gate config unsound.
 """
 
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,7 +26,8 @@ from depot.forge.base import (
     PullRequestRef,
     Scope,
 )
-from depot.forge.github import GitHubForge
+from depot.forge.github import NODE_LIMIT, TICKETS_QUERY, GitHubForge
+from depot.forge.github_http import PAGE
 
 REPO = "jeffrichley/proving"
 
@@ -89,6 +91,7 @@ class FakeGitHub:
         self.closed_pulls: list[dict[str, Any]] = []
         self.unlabelled: list[int] = []
         self.commented: list[int] = []
+        self.stale_in_review: list[int] = []  # listed in-review, but no longer labelled
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -119,6 +122,16 @@ class FakeGitHub:
             state = request.url.params.get("state")
             return httpx.Response(
                 200, json=self.open_pulls if state == "open" else self.closed_pulls
+            )
+        if path.startswith(f"/repos/{REPO}/issues/") and path.count("/") == 5:  # noqa: PLR2004 - /repos/o/r/issues/n
+            number = int(path.rsplit("/", 1)[1])
+            held = number in self.review_issues and number not in self.stale_in_review
+            return httpx.Response(
+                200,
+                json={
+                    "number": number,
+                    "labels": [{"name": "depot:in-review"}] if held else [],
+                },
             )
         if path.startswith(f"/repos/{REPO}/issues/") and "/labels/" in path:
             self.unlabelled.append(int(path.split("/")[5]))
@@ -401,6 +414,17 @@ def test_gate_status_is_behind_when_the_pr_conflicts_with_its_base(
     assert forge.gate_status(PR, "h1") == GateStatus.BEHIND
 
 
+def test_gate_status_is_pending_while_github_works_out_mergeability(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """After a base change GitHub reports `unknown` for seconds; green checks must not pass."""
+    github.rules = [sound_rule()]
+    github.check_runs = [run()]
+    github.pull["mergeable_state"] = "unknown"
+
+    assert forge.gate_status(PR, "h1") == GateStatus.PENDING
+
+
 def test_read_diff_names_the_head_the_diff_was_read_at(
     forge: GitHubForge, github: FakeGitHub
 ) -> None:
@@ -445,6 +469,19 @@ def test_closed_unmerged_reviews_are_released_and_the_rest_left(
     assert released == [1]
     assert github.unlabelled == [1]
     assert github.commented == [1]
+
+
+def test_a_ticket_the_issue_list_still_shows_in_review_is_not_released_twice(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """GitHub's lists trail a label change; the issue itself says whether it is in review."""
+    github.review_issues = [1]
+    github.stale_in_review = [1]
+    github.closed_pulls = [pull_of(1, merged=False)]
+
+    assert forge.release_closed_reviews(REPO) == []
+    assert github.unlabelled == []
+    assert github.commented == []
 
 
 def test_gate_status_is_head_moved_for_another_sha_and_merged_once_merged(
@@ -677,6 +714,26 @@ def test_list_tickets_reads_spec_markers_unblocks_and_parent_work(
     assert tickets[2].has_sub_issues
     assert tickets[3].has_problem_statement
     assert not tickets[3].parent_has_work
+
+
+def requested_nodes(query: str, page: int) -> int:
+    """GitHub's node count for a query: each connection's `first` multiplies down the tree."""
+    total, multipliers, pending = 0, [1], 1
+    for token in re.findall(r"\w+(?:\(first: [^)]*\))?|[{}]", query):
+        if token == "{":
+            multipliers.append(multipliers[-1] * pending)
+            pending = 1
+        elif token == "}":
+            multipliers.pop()
+        elif matched := re.search(r"first: (\$?\w+)", token):
+            pending = page if matched.group(1) == "$page" else int(matched.group(1))
+            total += multipliers[-1] * pending
+    return total
+
+
+def test_the_tickets_query_stays_well_under_githubs_node_limit() -> None:
+    """A repo of many ready Tickets must not trip MAX_NODE_LIMIT_EXCEEDED (500,000)."""
+    assert requested_nodes(TICKETS_QUERY, PAGE) < NODE_LIMIT // 2
 
 
 def test_count_running_reads_the_total(forge: GitHubForge, github: FakeGitHub) -> None:

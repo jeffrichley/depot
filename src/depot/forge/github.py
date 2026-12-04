@@ -85,32 +85,47 @@ READY_LABEL = "ready-for-agent"
 STATE_LABEL_PREFIX = "depot:"
 RUNNING_LABEL = "depot:running"
 PROBLEM_STATEMENT = "## Problem Statement"
-# One page per repo: PAGE open ready Tickets, and 50 blockers or dependants of each.
-RELATED_PAGE = 50
+# One page per repo: PAGE open ready Tickets. GitHub rejects a GraphQL query whose
+# connection limits multiply past 500,000 nodes, so every nested connection is capped:
+# each Ticket costs about 1,700 nodes (a hundred of them ~170,000), not 7,700.
+NODE_LIMIT = 500_000
+OWN_LABELS = 30  # labels read on the Ticket itself
+OTHER_LABELS = 20  # labels read on a dependant or a sibling
+BLOCKED_BY = 50  # blockers read per Ticket
+BLOCKING = 25  # dependants read per Ticket
+SIBLINGS = 50  # siblings read under the parent
 CLOSED_SCAN = 300  # the most recently updated closed PRs `release_closed_reviews` reads
 DIFF_READS = 3  # tries at a diff and head that agree before failing closed
 
-TICKETS_QUERY = """
-query($owner: String!, $name: String!, $ready: [String!], $page: Int!, $related: Int!) {
+TICKETS_QUERY = (
+    """
+query($owner: String!, $name: String!, $ready: [String!], $page: Int!) {
   repository(owner: $owner, name: $name) {
     issues(first: $page, states: OPEN, labels: $ready) {
       nodes {
         number title body createdAt
-        labels(first: 50) { nodes { name } }
+        labels(first: @OWN@) { nodes { name } }
         subIssues(first: 1) { totalCount }
-        blockedBy(first: $related) { nodes { number state stateReason } }
-        blocking(first: $related) { nodes { number state labels(first: 50) { nodes { name } } } }
+        blockedBy(first: @BLOCKED_BY@) { nodes { number state stateReason } }
+        blocking(first: @BLOCKING@) {
+          nodes { number state labels(first: @OTHER@) { nodes { name } } }
+        }
         parent {
           number
-          subIssues(first: $page) {
-            nodes { number state stateReason labels(first: 50) { nodes { name } } }
+          subIssues(first: @SIBLINGS@) {
+            nodes { number state stateReason labels(first: @OTHER@) { nodes { name } } }
           }
         }
       }
     }
   }
 }
-"""
+""".replace("@OWN@", str(OWN_LABELS))
+    .replace("@OTHER@", str(OTHER_LABELS))
+    .replace("@BLOCKED_BY@", str(BLOCKED_BY))
+    .replace("@BLOCKING@", str(BLOCKING))
+    .replace("@SIBLINGS@", str(SIBLINGS))
+)
 RUNNING_QUERY = """
 query($owner: String!, $name: String!, $running: [String!]) {
   repository(owner: $owner, name: $name) {
@@ -381,7 +396,7 @@ class GitHubForge:
         data = self._graphql(
             repo,
             TICKETS_QUERY,
-            {"ready": [READY_LABEL], "page": PAGE, "related": RELATED_PAGE},
+            {"ready": [READY_LABEL], "page": PAGE},
         )
         return [_ticket(node) for node in data["issues"]["nodes"]]
 
@@ -534,9 +549,22 @@ class GitHubForge:
             waiting.discard(number)  # the newest PR of a Ticket decides
             if pull.get("merged_at"):
                 continue  # merged: `Closes #n` closes the Ticket
+            if not self._is_in_review(repo, number):
+                continue  # the list lags a label change; the issue itself is current
             self._unreview(repo, number)
             released.append(number)
         return released
+
+    def _is_in_review(self, repo: str, number: int) -> bool:
+        """Whether the issue itself still carries the in-review label right now.
+
+        GitHub's issue lists read from a search index that trails a label change by
+        seconds; reading the issue is immediate.
+        """
+        issue = self._call(
+            "GET", repo, f"/issues/{number}", f"read {repo}#{number}"
+        ).json()
+        return LABEL_IN_REVIEW in _label_names_rest(issue)
 
     def _unreview(self, repo: str, number: int) -> None:
         self._call(
@@ -984,6 +1012,10 @@ class GitHubForge:
         # arming would fail on every poll.
         if pull["mergeable_state"] in ("behind", "dirty"):
             return GateStatus.BEHIND
+        if pull["mergeable_state"] == "unknown":
+            # GitHub works out mergeability after a base change, for seconds; PASSING
+            # now could hide a conflict, so the lane asks again.
+            return GateStatus.PENDING
         required = self._required_checks(pr, pull["base"]["ref"], token)
         if not required:
             raise ForgeError(f"{pr.repo} has no required checks: the Gate is open")
@@ -997,9 +1029,7 @@ class GitHubForge:
         results = [_check_result(check, runs) for check in required]
         if False in results:
             return GateStatus.FAILING
-        if None in results:
-            return GateStatus.PENDING
-        return GateStatus.PASSING
+        return GateStatus.PENDING if None in results else GateStatus.PASSING
 
     def update_branch(self, pr: PullRequestRef) -> str:
         """Ask GitHub to merge the base in, then wait for the new head to appear."""

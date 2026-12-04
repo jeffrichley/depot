@@ -31,9 +31,12 @@ class GitHubPause:
         """Use `call` for every request and `reverts` to find struck PRs."""
         self._call = call
         self._reverts = reverts
+        # The Pause issue this process opened, per repo: GitHub's label lists trail an
+        # opened issue by seconds, and a strike in that gap must join it, not open a second.
+        self._opened: dict[str, int] = {}
 
     def _issues(self, repo: str, state: str) -> list[dict[str, Any]]:
-        return [
+        issues = [
             issue
             for issue in paged(
                 self._call,
@@ -43,6 +46,21 @@ class GitHubPause:
             )
             if "pull_request" not in issue
         ]
+        known = self._opened.get(repo)
+        if (
+            state == "open"
+            and known is not None
+            and all(issue["number"] != known for issue in issues)
+        ):
+            issues.extend(self._still_open(repo, known))
+        return issues
+
+    def _still_open(self, repo: str, number: int) -> list[dict[str, Any]]:
+        """The issue this process opened, if the list has not caught up and it is open."""
+        issue = self._call(
+            "GET", repo, f"/issues/{number}", f"read {repo}#{number}"
+        ).json()
+        return [issue] if issue.get("state") == "open" else []
 
     def _struck_numbers(self, repo: str, issue: dict[str, Any]) -> set[int]:
         numbers = {int(n) for n in _STRIKE.findall(issue.get("body") or "")}
@@ -88,6 +106,8 @@ class GitHubPause:
                     "labels": [LABEL_PAUSED, LABEL_NEEDS_JEFF],
                 },
             ).json()
+            if "number" in created:
+                self._opened[repo] = int(created["number"])
             return str(created["html_url"])
         issue = open_issues[0]
         if pr.number not in self._struck_numbers(repo, issue):

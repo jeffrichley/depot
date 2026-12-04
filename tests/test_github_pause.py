@@ -7,13 +7,19 @@ is open or closed, one open Pause issue per repo, and what a disarm sends.
 
 # ruff: noqa: F811 - the shared `forge` fixture is imported, then requested by name
 
+import json
 from typing import Any
 
+import httpx
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
+from depot.config import Credentials
 from depot.forge.base import PullRequestRef
 from depot.forge.github import GitHubForge
 from test_github_reverts import (  # noqa: F401 - `forge` is the shared fixture
+    NOW,
     REPO,
     SINCE,
     ScriptedGitHub,
@@ -49,6 +55,60 @@ class PauseGitHub(ScriptedGitHub):
                 and wanted in [label["name"] for label in i.get("labels", [])]
             ]
         return super()._get(path, params, page)
+
+
+class LaggingGitHub(PauseGitHub):
+    """GitHub whose label list has not yet caught up with the Pause issue just opened."""
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == f"/repos/{REPO}/issues":
+            self.posts.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(
+                201, json={"number": 9, "html_url": "https://x/issues/9"}
+            )
+        return super().handle(request)
+
+    def _get(self, path: str, params: Any, page: int) -> Any:  # noqa: ANN401 - a router
+        if path == f"/repos/{REPO}/issues/9":
+            return pause_issue(9)
+        return super()._get(path, params, page)
+
+
+def forge_on(github: ScriptedGitHub) -> GitHubForge:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    client = httpx.Client(
+        base_url="https://api.github.com",
+        transport=httpx.MockTransport(github.handle),
+    )
+    return GitHubForge(
+        Credentials(app_id="1", private_key=pem),
+        lambda: NOW,
+        client,
+        sleep=lambda _: None,
+    )
+
+
+def test_a_strike_right_after_the_pause_opens_joins_it_while_the_list_lags() -> None:
+    """A second strike before GitHub lists the new issue comments on it, not a new one."""
+    github = LaggingGitHub()
+    lagging = forge_on(github)
+
+    first = lagging.record_strike(REPO, PR, "reverted")
+    second = lagging.record_strike(
+        REPO, PullRequestRef(repo=REPO, number=6), "reverted"
+    )
+
+    assert first == second == "https://x/issues/9"
+    assert [path for path, _ in github.posts] == [
+        f"/repos/{REPO}/issues",
+        f"/repos/{REPO}/issues/9/comments",
+    ]
+    assert lagging.pause_issue(REPO) == "https://x/issues/9"
 
 
 @pytest.fixture
