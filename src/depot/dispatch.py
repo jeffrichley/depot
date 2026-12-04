@@ -1,9 +1,10 @@
 """One Ticket's run, end to end: guard, claim, run, push, open the PR.
 
 Core logic only. It speaks to GitHub through the `Forge` and to waystation and host git
-through the `Runner`, so both are faked in its tests. A PR opens failing closed (T2,
-`needs-jeff`), the Forge's `open_pr` postcondition; the Bar (`depot.bar`) then stamps its
-real Tier, and if the Bar cannot run the PR stays T2.
+through the `Runner`, so both are faked in its tests. A PR opens unclassified (no Tier,
+nobody mentioned), the Forge's `open_pr` postcondition; the Bar (`depot.bar`) then stamps
+its Tier. If the Bar cannot run the PR stays unclassified, so it cannot merge, and the
+daemon's next poll runs the Bar on it.
 """
 
 import hashlib
@@ -423,11 +424,11 @@ class _Attempt:
             Outcome.PR_OPENED, pr.url, pr=pr, run_id=result.run_id, tier=self._bar(pr)
         )
 
-    def _bar(self, pr: PullRequest) -> Tier:
-        """Sort the PR. If the Bar cannot run, the PR stays as it opened: T2."""
+    def _bar(self, pr: PullRequest) -> Tier | None:
+        """Sort the PR; if the Bar cannot run it stays unclassified, so unmergeable."""
         try:
             ref = PullRequestRef(repo=pr.repo, number=pr.number)
             assessor = RunnerAssessor(self.forge, self.runner, self.host, self.number)
             return run_bar(self.forge, ref, self.number, self.config, assessor).tier
         except ForgeError:
-            return Tier.T2
+            return None

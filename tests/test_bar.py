@@ -146,8 +146,10 @@ def test_the_rules_come_from_the_default_branch_not_the_pr(world: World) -> None
     assert "`pyproject.toml`" in why
 
 
-def test_a_bar_that_cannot_read_the_diff_fails_closed(world: World) -> None:
-    """If the diff cannot be read the PR stays T2, escalated, and the run still ends."""
+def test_a_bar_that_cannot_read_the_diff_leaves_the_pr_unclassified(
+    world: World,
+) -> None:
+    """If the diff cannot be read the PR has no Tier and notifies nobody; the run ends."""
     world.forge.script_diff(docs())
     world.forge.fail_diff_reads()
 
@@ -155,8 +157,8 @@ def test_a_bar_that_cannot_read_the_diff_fails_closed(world: World) -> None:
 
     pr = pr_of(world)
     assert code == 0
-    assert world.forge.tier_of(pr) is Tier.T2
-    assert world.forge.pr_escalated(pr)
+    assert world.forge.tier_of(pr) is None
+    assert not world.forge.pr_escalated(pr)
 
 
 def test_the_why_comment_names_the_image_tag(world: World) -> None:

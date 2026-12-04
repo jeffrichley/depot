@@ -45,8 +45,8 @@ def test_the_pr_is_pushed_under_the_ticket_and_run_branch(world: World) -> None:
     assert push.branch == pr.branch == f"depot/5-{push.run_id}"
 
 
-def test_every_pr_fails_closed_until_the_bar_lands(world: World) -> None:
-    """The PR is an Escalation (T2) as it opens."""
+def test_the_bar_gives_the_pr_a_tier_before_the_run_ends(world: World) -> None:
+    """A run with nothing to judge by (no files) ends with the PR escalated as T2."""
     world.runner.script_success()
 
     world.run()

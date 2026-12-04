@@ -18,7 +18,14 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from depot.config import HostConfig
-from depot.forge.base import EscalationKind, Forge, ForgeError, Tier, TierCounts
+from depot.forge.base import (
+    EscalationKind,
+    Forge,
+    ForgeError,
+    Tier,
+    TierCounts,
+    ticket_of_branch,
+)
 from depot.hoststate import HostState
 
 DEFAULT_WINDOW = timedelta(days=30)
@@ -44,6 +51,7 @@ class Phase(StrEnum):
     IMPLEMENTING = "implementing"  # the agent is writing it
     ASSESSING = "assessing"  # its PR is open and the Bar is judging it
     MERGING = "merging"  # its PR is its Merge lane's head
+    AWAITING_BAR = "awaiting the Bar"  # its PR is open and has no Tier yet
 
 
 class WaitKind(StrEnum):
@@ -221,6 +229,17 @@ def _repo_status(
             elapsed_seconds=None,
         )
         for head in heads.values()
+    )
+    running.extend(
+        RunningRow(
+            repo=repo,
+            number=ticket,
+            phase=Phase.AWAITING_BAR,
+            elapsed_seconds=None,
+        )
+        for pr in forge.unclassified_prs(repo)
+        if (ticket := ticket_of_branch(pr.branch)) is not None
+        and ticket not in {r.number for r in running}  # a running Ticket shows once
     )
     waiting = [
         WaitingRow(

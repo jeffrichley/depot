@@ -344,9 +344,6 @@ class FakeForge:
         self._pr_created[pr.number] = self._clock()
         self._pr_titles[pr.number] = title
         self._pr_bodies[pr.number] = body
-        self._pr_escalated.add(pr.number)
-        self._tiers[pr.number] = Tier.T2
-        self._whys[pr.number] = "The Bar has not run, so this PR fails closed: T2."
         self._diffs[pr.number] = PullRequestDiff(
             head_sha=f"head-{pr.number}", files=self._next_diff
         )
@@ -404,6 +401,10 @@ class FakeForge:
         """Make reading a PR's diff fail, as GitHub does for a diff too large."""
         self._fail_diff = True
 
+    def heal_diff_reads(self) -> None:
+        """Make reading a PR's diff work again."""
+        self._fail_diff = False
+
     def read_diff(self, pr: PullRequestRef) -> PullRequestDiff:
         """The diff scripted for the PR, at the PR's current head."""
         if self._fail_diff:
@@ -415,6 +416,21 @@ class FakeForge:
     def read_claim(self, repo: str, number: int) -> Claim | None:
         """The claim recorded for the Ticket, if any."""
         return self._claims.get((repo, number))
+
+    def unclassified_prs(self, repo: str) -> list[PullRequest]:
+        """Open Depot PRs of `repo` with no Tier, in the order they opened."""
+        self._require_installed(repo)
+        return [
+            pr
+            for pr in self._prs
+            if pr.repo == repo
+            and pr.branch.startswith("depot/")
+            and pr.number not in self._tiers
+        ]
+
+    def read_tier(self, pr: PullRequestRef) -> Tier | None:
+        """The PR's Tier, or None while it is unclassified."""
+        return self._tiers.get(pr.number)
 
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
         """Replace the PR's Tier, edit its one why-comment, set its escalation."""
@@ -429,9 +445,9 @@ class FakeForge:
             self._lane.add(pr.number)
             self._queued.setdefault(pr.number, (self._clock(), len(self._queued)))
 
-    def tier_of(self, pr: PullRequest) -> Tier:
-        """The one Tier the PR carries."""
-        return self._tiers[pr.number]
+    def tier_of(self, pr: PullRequest) -> Tier | None:
+        """The one Tier the PR carries, or None while it is unclassified."""
+        return self._tiers.get(pr.number)
 
     def why_of(self, pr: PullRequest) -> str:
         """The text of the PR's one why-comment."""
@@ -1095,7 +1111,7 @@ class FakeForge:
                 continue
             created = self._pr_created[pr.number]
             merged_at = self._pr_merged_at.get(pr.number)
-            tier = self._tiers.get(pr.number, Tier.T2)
+            tier = self._tiers.get(pr.number)
             decision = self._decisions.get(ref)
             ticket = self._ticket_of_branch(pr.branch)
             found.append(

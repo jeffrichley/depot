@@ -195,7 +195,6 @@ CLAIM_MARK = "<!-- depot:claim"
 END_MARK = "<!-- depot:end -->"
 LABEL_IN_REVIEW = "depot:in-review"
 LABEL_NEEDS_JEFF = "depot:needs-jeff"
-LABEL_T2 = "depot:t2"
 # Bar encoding (ticket #29): one Tier label per PR, and one why-comment found by its mark.
 LABEL_MERGING = "depot:merging"
 # Merge lane encoding (ticket #35): the head and diff hash a Tier holds for, in the
@@ -613,7 +612,7 @@ class GitHubForge:
     def open_pr(
         self, repo: str, number: int, branch: str, title: str, body: str
     ) -> PullRequest:
-        """Open the PR against the default branch; label it T2 and needs-jeff."""
+        """Open the PR against the default branch, unclassified: no Tier label."""
         base = self._call("GET", repo, "", f"read {repo}").json()["default_branch"]
         data = self._call(
             "POST",
@@ -623,23 +622,6 @@ class GitHubForge:
             json={"title": title, "head": branch, "base": base, "body": body},
         ).json()
         pr = _pull_request(repo, data)
-        self._call(
-            "POST",
-            repo,
-            f"/issues/{pr.number}/labels",
-            f"label {repo}#{pr.number}",
-            json={"labels": [LABEL_T2, LABEL_NEEDS_JEFF]},
-        )
-        self._call(
-            "POST",
-            repo,
-            f"/issues/{pr.number}/comments",
-            f"comment on {repo}#{pr.number}",
-            json={
-                "body": f"{COMMENT_MARK}\n{WHY_MARK}\nThe Bar has not run on this PR "
-                f"yet, so it fails closed: T2, for @{repo.partition('/')[0]} to review."
-            },
-        )
         self._end_attempt(repo, number, LABEL_IN_REVIEW, f"PR opened: {pr.url}")
         return pr
 
@@ -815,6 +797,31 @@ class GitHubForge:
             parent_title=found["title"] if found else None,
             parent_body=(found.get("body") or "") if found else None,
         )
+
+    def unclassified_prs(self, repo: str) -> list[PullRequest]:
+        """Open `depot/*` PRs that carry none of the Tier labels, oldest first."""
+        tiers = set(TIER_LABELS.values())
+        return [
+            _pull_request(repo, data)
+            for data in paged(
+                self._call, repo, "/pulls?state=open", f"list pull requests on {repo}"
+            )
+            if _ticket_of_branch(data["head"]["ref"]) is not None
+            and not {label["name"] for label in data["labels"]} & tiers
+        ]
+
+    def read_tier(self, pr: PullRequestRef) -> Tier | None:
+        """The PR's Tier label, or None when it has none."""
+        labels = {
+            label["name"]
+            for label in self._call(
+                "GET",
+                pr.repo,
+                f"/issues/{pr.number}/labels",
+                f"read {pr.repo}#{pr.number}",
+            ).json()
+        }
+        return next((t for t, name in TIER_LABELS.items() if name in labels), None)
 
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
         """Make `tier` the PR's only Tier label, then write or edit its why-comment."""

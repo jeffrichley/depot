@@ -10,7 +10,7 @@ and that is not T0 goes to the Assessor through the `Assessor` seam below.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import lru_cache
 from typing import Protocol
@@ -327,7 +327,8 @@ def run_bar(
     """Sort an opened PR and stamp it with its Tier and why-comment.
 
     `config` must come from the default branch; this never reads the PR's own
-    `depot.toml`.
+    `depot.toml`. A PR that already carries a higher Tier keeps it: Depot raises a Tier,
+    never lowers one, so the returned Decision names the Tier the PR ends with.
     """
     claim = forge.read_claim(pr.repo, ticket_number)
     ticket = forge.get_ticket(pr.repo, ticket_number)
@@ -344,6 +345,17 @@ def run_bar(
         assessor=assessor or NoAssessor(),
         paused=forge.pause_issue(pr.repo),
     )
+    held = forge.read_tier(pr)
+    if held is not None and held.rank > decision.tier.rank:
+        decision = replace(
+            decision,
+            tier=held,
+            reasons=(
+                *decision.reasons,
+                f"this assessment gives {decision.tier.value.upper()}, but Depot never "
+                f"lowers a Tier, so the PR stays {held.value.upper()}",
+            ),
+        )
     image = claim.image_tag if claim is not None else "unknown"
     forge.set_tier(pr, decision.tier, render_why(decision, image))
     # The Merge lane re-stamps this Tier onto a later head only if the diff is unchanged.

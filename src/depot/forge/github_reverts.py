@@ -63,6 +63,11 @@ def tier_of(labels: set[str]) -> Tier:
     return next((t for t in Tier if f"depot:{t.value}" in labels), Tier.T2)
 
 
+def marked_tier(labels: set[str]) -> Tier | None:
+    """The Tier label a PR carries, or None when the Bar has not classified it."""
+    return next((t for t in Tier if f"depot:{t.value}" in labels), None)
+
+
 class GitHubReverts:
     """Finds, marks and counts Reverts and Incidents of Depot PRs."""
 

@@ -142,6 +142,12 @@ class PullRequest(BaseModel):
     branch: str
 
 
+def ticket_of_branch(branch: str) -> int | None:
+    """The Ticket number in a `depot/<n>-<run_id>` branch, or None for any other."""
+    head = branch.removeprefix("depot/").partition("-")[0]
+    return int(head) if branch.startswith("depot/") and head.isdigit() else None
+
+
 class PullRequestRef(BaseModel):
     """One pull request: the repo (`owner/name`) and its number."""
 
@@ -171,6 +177,11 @@ class Tier(StrEnum):
     T0 = "t0"  # docs-only: auto-merge with no review
     T1 = "t1"  # the Assessor cleared it: auto-merge
     T2 = "t2"  # Escalation
+
+    @property
+    def rank(self) -> int:
+        """0, 1, 2: a Tier is raised when its rank goes up, never lowered."""
+        return list(Tier).index(self)
 
 
 class FileChange(BaseModel):
@@ -431,7 +442,7 @@ class PullHistory(BaseModel):
     merged_at: datetime | None
     merged_by: str | None
     closed_unmerged: bool
-    tier: Tier  # as Depot counts it: a PR with no Tier mark is T2
+    tier: Tier | None  # None: the Bar has not classified it
     tier_marked: bool
     decision: DecisionRecord | None  # None: classified before decisions were recorded
     classified_sha: str | None  # also known for PRs that predate decisions
@@ -531,8 +542,9 @@ class Forge(Protocol):
     ) -> PullRequest:
         """Open a PR from `branch` and move the Ticket to review.
 
-        The PR is an Escalation (T2) as it opens, so it fails closed if the
-        Bar never runs; `set_tier` then replaces that with the Bar's verdict.
+        The PR opens unclassified: no Tier, not an Escalation, nobody mentioned. It
+        cannot enter the Merge lane (which takes only T0/T1), so it fails closed if the
+        Bar never runs; `unclassified_prs` finds it again and `set_tier` classifies it.
         """
         ...
 
@@ -586,6 +598,17 @@ class Forge(Protocol):
 
     def read_claim(self, repo: str, number: int) -> Claim | None:
         """The newest claim recorded on a Ticket, even after its attempt ended."""
+        ...
+
+    def unclassified_prs(self, repo: str) -> list[PullRequest]:
+        """Open Depot PRs of `repo` that carry no Tier yet, oldest first.
+
+        These are PRs opened, or left by a crash, before the Bar ran on them.
+        """
+        ...
+
+    def read_tier(self, pr: PullRequestRef) -> Tier | None:
+        """The Tier `pr` carries now, or None when it is unclassified."""
         ...
 
     def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:

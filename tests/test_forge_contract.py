@@ -481,6 +481,32 @@ def test_an_opened_pr_is_findable_and_moves_the_ticket_to_review(
     assert world.forge.get_ticket(world.repo, number).state is TicketState.IN_REVIEW
 
 
+def test_a_new_pr_is_unclassified_until_it_is_stamped_with_a_tier(
+    world: World,
+) -> None:
+    """An opened PR has no Tier and is listed as unclassified; a stamp takes it off."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+
+    assert world.forge.read_tier(ref) is None
+    assert pr in eventually(
+        lambda: world.forge.unclassified_prs(world.repo), lambda found: pr in found
+    )
+
+    world.forge.set_tier(ref, Tier.T1, "cleared")
+
+    assert world.forge.read_tier(ref) is Tier.T1
+    assert pr not in eventually(
+        lambda: world.forge.unclassified_prs(world.repo), lambda found: pr not in found
+    )
+
+
 def test_a_ticket_whose_pr_was_closed_unmerged_is_released_back_in_line(
     world: World,
 ) -> None:
