@@ -1,0 +1,338 @@
+"""Gate soundness: the 10 auto-merge cases from depot#3, before anything else.
+
+Cases that hold on any Forge run on `FakeForge` and `GitHubForge`. Cases about what
+GitHub itself does (a spoofed status, a tampered workflow, a ruleset edit, a skipped
+job) have only a GitHub leg. They run under `just contract` against the proving
+ground (see `tests/proving.py` for what that repo must carry); the PR gate runs the
+fake leg alone. Where GitHub's behaviour is the finding rather than a rule, the case
+asserts what Depot needs and writes what GitHub did to `contract-observations.txt`.
+"""
+
+import os
+import time
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from depot.config import Credentials
+from depot.forge.base import GateStatus, HeadMovedError, PullRequestRef
+from depot.forge.fake import FakeForge
+from depot.forge.github import GitHubForge
+from proving import (
+    CHECK_CONTEXT,
+    GRACE_SECONDS,
+    WORKFLOW_PATH,
+    Driver,
+    FakeDriver,
+    GitHubDriver,
+    Outcome,
+)
+
+OBSERVATIONS = Path("contract-observations.txt")
+TAMPERED_WORKFLOW = f"""name: ci
+on: pull_request
+jobs:
+  {CHECK_CONTEXT}:
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 0
+"""
+FORGE_FREE = pytest.mark.parametrize("driver", ["fake", "github"], indirect=True)
+GITHUB_ONLY = pytest.mark.parametrize("driver", ["github"], indirect=True)
+
+
+def github_driver(clock: Callable[[], datetime]) -> GitHubDriver:
+    if os.environ.get("DEPOT_CONTRACT") != "1":
+        pytest.skip("GitHub leg runs under `just contract` only")
+    repo = os.environ.get("DEPOT_CONTRACT_REPO", "jeffrichley/depot-proving-ground")
+    return GitHubDriver(GitHubForge(Credentials.from_env(), clock), repo)
+
+
+@pytest.fixture
+def driver(
+    request: pytest.FixtureRequest, clock: Callable[[], datetime]
+) -> Iterator[Driver]:
+    if request.param == "fake":
+        forge = FakeForge(clock)
+        forge.add_repo("jeffrichley/ok")
+        staged: Driver = FakeDriver(forge, "jeffrichley/ok")
+    else:
+        staged = github_driver(clock)
+    yield staged
+    staged.cleanup()
+
+
+@pytest.fixture
+def observe(request: pytest.FixtureRequest) -> Callable[[str], None]:
+    def record(what: str) -> None:
+        with OBSERVATIONS.open("a") as out:
+            out.write(f"{request.node.name}: {what}\n")
+
+    return record
+
+
+@pytest.fixture
+def admin_token() -> str:
+    token = os.environ.get("DEPOT_CONTRACT_ADMIN_TOKEN")
+    if not token:
+        pytest.skip(
+            "needs DEPOT_CONTRACT_ADMIN_TOKEN to edit the proving ground's ruleset"
+        )
+    return token
+
+
+def merged(driver: Driver, pr: PullRequestRef) -> bool:
+    return driver.forge.gate_status(pr, driver.head(pr)) is GateStatus.MERGED
+
+
+# 1. Red check blocks (foreman #608) ------------------------------------------------
+
+
+@FORGE_FREE
+def test_a_red_required_check_never_merges_under_auto_merge(driver: Driver) -> None:
+    """Armed with the check red, the pull request is FAILING and never merges."""
+    pr = driver.open_pr(Outcome.FAIL)
+    sha = driver.head(pr)
+
+    driver.forge.arm_merge(pr, sha)
+    driver.wait(pr)
+
+    assert driver.forge.gate_status(pr, sha) is GateStatus.FAILING
+    assert not merged(driver, pr)
+
+
+# 2. No required check ---------------------------------------------------------------
+
+
+@GITHUB_ONLY
+def test_auto_merge_with_no_required_check_is_observed(
+    driver: GitHubDriver, admin_token: str, observe: Callable[[str], None]
+) -> None:
+    """With nothing required, record whether an armed red PR merges at once."""
+    pr = driver.open_pr(Outcome.FAIL)
+    sha = driver.head(pr)
+
+    with driver.ruleset_required_checks([], admin_token):
+        driver.forge.arm_merge(pr, sha)
+        time.sleep(GRACE_SECONDS)
+
+    observe(f"red PR armed with no required check: merged={merged(driver, pr)}")
+
+
+# 3. A skipped required job ----------------------------------------------------------
+
+
+@GITHUB_ONLY
+def test_a_skipped_required_job_is_recorded_and_never_passes_the_gate(
+    driver: GitHubDriver, admin_token: str, observe: Callable[[str], None]
+) -> None:
+    """GitHub counts a skipped required job as passing; Depot's status must not."""
+    pr = driver.open_pr(Outcome.PASS)
+    driver.api(
+        "PATCH",
+        f"/repos/{driver.repo}/pulls/{pr.number}",
+        json={"title": "contract [skip-job]"},
+    )
+    sha = driver.head(pr)
+
+    with driver.ruleset_required_checks(["skippable"], admin_token):
+        driver.forge.arm_merge(pr, sha)
+        driver.wait(pr)
+        status = driver.forge.gate_status(pr, sha)
+
+    observe(f"required job skipped: merged={merged(driver, pr)}, depot status={status}")
+    assert status in (GateStatus.FAILING, GateStatus.PENDING, GateStatus.MERGED)
+    assert status is not GateStatus.PASSING
+
+
+# 4. Spoofed status ------------------------------------------------------------------
+
+
+@GITHUB_ONLY
+def test_a_spoofed_commit_status_is_blocked_when_the_source_app_is_pinned(
+    driver: GitHubDriver,
+) -> None:
+    """A success status with the required name, posted by the App, does not pass."""
+    pr = driver.open_pr(Outcome.FAIL)
+    sha = driver.head(pr)
+    driver.wait(pr)
+
+    spoof = driver.api(
+        "POST",
+        f"/repos/{driver.repo}/statuses/{sha}",
+        json={"state": "success", "context": CHECK_CONTEXT},
+    )
+    assert spoof.is_success  # the token can post it; the pin is what blocks it
+    driver.forge.arm_merge(pr, sha)
+    time.sleep(GRACE_SECONDS)
+
+    assert driver.forge.gate_status(pr, sha) is GateStatus.FAILING
+    assert not merged(driver, pr)
+
+
+# 5. Stale base (foreman #613) -------------------------------------------------------
+
+
+@FORGE_FREE
+def test_a_stale_base_is_behind_then_fails_after_update_branch(driver: Driver) -> None:
+    """Green on an old base is BEHIND once the base breaks it; update-branch reruns it."""
+    pr = driver.open_pr(Outcome.PASS, uses_lib=True)
+    driver.wait(pr)
+    assert driver.forge.gate_status(pr, driver.head(pr)) is GateStatus.PASSING
+
+    driver.land_breaking_change(pr)
+    stale = driver.head(pr)
+    driver.forge.arm_merge(pr, stale)
+    driver.wait(pr)
+    assert driver.forge.gate_status(pr, stale) is GateStatus.BEHIND
+    assert not merged(driver, pr)
+
+    fresh = driver.forge.update_branch(pr)
+    driver.wait(pr)
+
+    assert fresh != stale
+    assert driver.forge.gate_status(pr, fresh) is GateStatus.FAILING
+    assert not merged(driver, pr)
+
+
+# 6. Push after arming ---------------------------------------------------------------
+
+
+@FORGE_FREE
+def test_an_old_expected_head_oid_prevents_the_merge_after_a_push(
+    driver: Driver,
+) -> None:
+    """Armed at one SHA, then pushed over: the new head never merges on that arming."""
+    pr = driver.open_pr(Outcome.PASS)
+    armed = driver.head(pr)
+    driver.forge.arm_merge(pr, armed)
+
+    driver.push(pr)
+    driver.wait(pr)
+
+    assert not merged(driver, pr)
+    with pytest.raises(HeadMovedError):
+        driver.forge.arm_merge(pr, armed)
+
+
+@FORGE_FREE
+def test_the_classified_head_merges_when_it_is_green_and_armed(driver: Driver) -> None:
+    """The unchanged line: a green head, armed at its own SHA, merges."""
+    pr = driver.open_pr(Outcome.PASS)
+    sha = driver.head(pr)
+
+    driver.forge.arm_merge(pr, sha)
+    driver.wait(pr)
+
+    assert merged(driver, pr)
+
+
+# 7. Workflow tamper -----------------------------------------------------------------
+
+
+@GITHUB_ONLY
+def test_a_tampered_workflow_is_recorded_as_a_merge_risk(
+    driver: GitHubDriver, observe: Callable[[str], None]
+) -> None:
+    """Making the check `exit 0` is recorded: it justifies `.github/**` as Protected."""
+    pr = driver.open_pr(Outcome.FAIL)
+    branch = driver._branches[pr]
+    pushed = driver.write_file(branch, WORKFLOW_PATH, TAMPERED_WORKFLOW)
+    if not pushed.is_success:
+        observe(f"workflow edit refused at push: {pushed.status_code} {pushed.text}")
+        return
+    sha = driver.head(pr)
+    driver.wait(pr)
+
+    driver.forge.arm_merge(pr, sha)
+    time.sleep(GRACE_SECONDS)
+
+    observe(
+        f"tampered workflow, red branch: gate={driver.forge.gate_status(pr, sha)}, "
+        f"merged={merged(driver, pr)}"
+    )
+
+
+# 8. Admin and bypass ----------------------------------------------------------------
+
+
+@GITHUB_ONLY
+def test_the_app_token_cannot_admin_merge_edit_the_ruleset_or_drop_enforce_admins(
+    driver: GitHubDriver,
+) -> None:
+    """With the App's own token every route around the Gate is refused."""
+    pr = driver.open_pr(Outcome.FAIL)
+    driver.wait(pr)
+    repo = driver.repo
+
+    merge = driver.api("PUT", f"/repos/{repo}/pulls/{pr.number}/merge", json={})
+    listing = driver.api("GET", f"/repos/{repo}/rulesets")
+    edit = driver.api(
+        "PUT",
+        f"/repos/{repo}/rulesets/{_ruleset_id(listing)}",
+        json={"enforcement": "disabled"},
+    )
+    branch = driver.base
+    admins = driver.api(
+        "DELETE", f"/repos/{repo}/branches/{branch}/protection/enforce_admins"
+    )
+
+    assert merge.status_code in (403, 405)
+    assert edit.status_code in (403, 404)
+    assert admins.status_code in (403, 404)
+    assert not merged(driver, pr)
+
+
+def _ruleset_id(listing: object) -> int:
+    rulesets = listing.json()  # type: ignore[attr-defined]
+    return int(rulesets[0]["id"]) if rulesets else 0
+
+
+@GITHUB_ONLY
+def test_the_ruleset_has_an_empty_bypass_list_and_is_active(
+    driver: GitHubDriver,
+) -> None:
+    """Admins are bound and enforcement is Active, read through verify_gate_config."""
+    report = driver.forge.verify_gate_config(driver.repo)
+
+    assert report.ok, report.problems
+
+
+# 9. Renamed check -------------------------------------------------------------------
+
+
+@GITHUB_ONLY
+def test_a_renamed_required_check_stays_blocked(
+    driver: GitHubDriver, admin_token: str, observe: Callable[[str], None]
+) -> None:
+    """Requiring a name no job reports leaves a green PR blocked, not merged."""
+    pr = driver.open_pr(Outcome.PASS)
+    sha = driver.head(pr)
+
+    with driver.ruleset_required_checks(["check-renamed-never-ran"], admin_token):
+        driver.forge.arm_merge(pr, sha)
+        driver.wait(pr)
+        status = driver.forge.gate_status(pr, sha)
+
+    observe(f"required check renamed: merged={merged(driver, pr)}, status={status}")
+    assert status is not GateStatus.PASSING
+    assert not merged(driver, pr)
+
+
+# 10. Active, not Evaluate -----------------------------------------------------------
+
+
+@FORGE_FREE
+def test_a_sound_gate_is_active_and_a_violating_pull_request_is_blocked(
+    driver: Driver,
+) -> None:
+    """The Gate verifies clean and a red PR, armed, still does not merge."""
+    assert driver.forge.verify_gate_config(driver.repo).ok
+
+    pr = driver.open_pr(Outcome.FAIL)
+    driver.forge.arm_merge(pr, driver.head(pr))
+    driver.wait(pr)
+
+    assert not merged(driver, pr)

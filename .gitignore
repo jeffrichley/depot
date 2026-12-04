@@ -14,3 +14,4 @@ stress-report.xml
 .ruff_cache/
 .hypothesis/
 dist/
+contract-observations.txt
