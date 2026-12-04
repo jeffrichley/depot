@@ -1,0 +1,181 @@
+"""`WaystationRunner`: the real Runner, over waystation's Flow and the host clone.
+
+Salvage is off, so work the agent left uncommitted is discarded; the paths are read in
+`on_agent_end` and reported instead. The implement run is `integrate(None)`: waystation
+keeps the series on `waystation/<run_id>` in the host clone and Depot pushes it.
+"""
+
+import asyncio
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+from waystation import (
+    AgentExit,
+    ClaudeCode,
+    DockerSandbox,
+    Flow,
+    PreflightError,
+    RunContext,
+    SandboxBackend,
+    Timeouts,
+)
+from waystation.agents.protocol import AgentLine, AgentProvider
+
+from depot import image as sandbox_image
+from depot.forge.base import Token
+from depot.image import Image
+from depot.runner import hostgit
+from depot.runner.base import (
+    REQUIRED_PLUGIN,
+    REQUIRED_SKILL,
+    ImageBrokenError,
+    ImplementOutcome,
+    ImplementReport,
+    ImplementRequest,
+    RunnerError,
+    RunStarted,
+    SetupFailedError,
+)
+
+# Bounds so a hung docker or git cannot hold a slot forever; the agent's come from host
+# config.
+STAGE_TIMEOUT = 600.0
+TEARDOWN_TIMEOUT = 120.0
+# `git status --porcelain` lines are two status letters and a space, then the path.
+PORCELAIN_PREFIX = 3
+
+
+def state_root() -> Path:
+    """Where host clones live: under Depot's XDG state home."""
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state) / "depot" / "clones"
+
+
+def check_init_line(raw: str) -> str | None:
+    """Why an agent output line is a bad init line, or None if fine or not one."""
+    try:
+        line = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if (
+        not isinstance(line, dict)
+        or line.get("type") != "system"
+        or line.get("subtype") != "init"
+    ):
+        return None
+    names = [p.get("name") for p in line.get("plugins", [])]
+    if REQUIRED_PLUGIN not in names:
+        return f"init line does not list {REQUIRED_PLUGIN}"
+    if line.get("plugin_errors"):
+        return f"init line shows plugin_errors: {line['plugin_errors']}"
+    if REQUIRED_SKILL not in line.get("skills", []):
+        return f"init line does not list the skill {REQUIRED_SKILL}"
+    return None
+
+
+def leftover_paths(porcelain: str) -> tuple[str, ...]:
+    """The paths in `git status --porcelain` output."""
+    return tuple(
+        line[PORCELAIN_PREFIX:]
+        for line in porcelain.splitlines()
+        if len(line) > PORCELAIN_PREFIX
+    )
+
+
+def _default_sandbox(image: Image, token: Token) -> SandboxBackend:
+    # `gh` in the image reads GH_TOKEN. Only the read-only token goes in.
+    return DockerSandbox(
+        f"{sandbox_image.REPOSITORY}:{image.tag}", env={"GH_TOKEN": token.value}
+    )
+
+
+def _default_image(pin: str | None) -> Image:
+    sandbox_image.prepare_docker_env()
+    try:
+        return sandbox_image.select_image(sandbox_image.list_images(), pin)
+    except sandbox_image.ImageError as error:
+        raise RunnerError(str(error)) from error
+
+
+class WaystationRunner:
+    """Runs agents through waystation. Agent, sandbox and image are injectable for tests."""
+
+    def __init__(
+        self,
+        *,
+        root: Path | None = None,
+        agent: AgentProvider | None = None,
+        sandbox: Callable[[Image, Token], SandboxBackend] = _default_sandbox,
+        choose_image: Callable[[str | None], Image] = _default_image,
+    ) -> None:
+        """Wire the clone root, the agent provider, the sandbox and image choice."""
+        self._root = root or state_root()
+        self._agent = agent or ClaudeCode()
+        self._sandbox = sandbox
+        self._choose_image = choose_image
+
+    def implement(self, request: ImplementRequest) -> ImplementReport:
+        """Fetch the base, run the agent in a sandbox, and report the result."""
+        image = self._choose_image(request.image_pin)
+        clone = hostgit.ensure_clone(self._root, request.repo)
+        base = hostgit.fetch_default_branch(clone, request.fetch_url)
+        leftovers: list[str] = []
+
+        def on_start(ctx: RunContext) -> None:
+            request.on_start(RunStarted(run_id=ctx.run_id, image=image))
+
+        async def setup(ctx: RunContext) -> None:
+            if request.setup is None:
+                return
+            done = await ctx.sandbox.exec(["sh", "-c", request.setup])
+            if done.exit_code != 0:
+                tail = (done.stderr or done.stdout)[-1000:]
+                raise SetupFailedError(
+                    f"`{request.setup}` exited {done.exit_code}: {tail}"
+                )
+
+        def skill_check(_ctx: RunContext, line: AgentLine) -> None:
+            problem = check_init_line(line.raw)
+            if problem is not None:
+                raise ImageBrokenError(problem)
+
+        async def record_leftovers(ctx: RunContext, _exit: AgentExit) -> None:
+            done = await ctx.sandbox.exec(["git", "status", "--porcelain"])
+            if done.exit_code == 0:
+                leftovers.extend(leftover_paths(done.stdout))
+
+        flow = Flow(
+            clone,
+            agent=self._agent,
+            sandbox=self._sandbox(image, request.sandbox_token),
+            base=base,
+            salvage=False,
+            timeouts=Timeouts(
+                workspace=STAGE_TIMEOUT,
+                sandbox=STAGE_TIMEOUT,
+                agent_silence=request.agent_silence,
+                agent_wall=request.agent_wall,
+                collect=STAGE_TIMEOUT,
+                integrate=STAGE_TIMEOUT,
+                teardown=TEARDOWN_TIMEOUT,
+            ),
+        )
+        spec = (
+            flow.run(request.prompt, outcome=ImplementOutcome)
+            .integrate(None)
+            .on_run_start(on_start)
+            .on_sandbox_ready(setup)
+            .on_agent_output(skill_check)
+            .on_agent_end(record_leftovers)
+        )
+        try:
+            result = asyncio.run(spec.perform())
+        except PreflightError as error:
+            raise RunnerError(f"preflight failed: {error}") from error
+        return ImplementReport(result=result, leftovers=tuple(leftovers))
+
+    def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
+        """Push the run's preserved branch from the host clone, then drop it."""
+        hostgit.push_run(hostgit.clone_path(self._root, repo), url, run_id, branch)

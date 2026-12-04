@@ -1,0 +1,310 @@
+"""WaystationRunner against real waystation and real git, with no Docker or Claude.
+
+A `ScriptedAgent` in a `NoSandbox` stands in for the agent and the container; the host
+clone, the fetch, the hooks, the preserved branch and the push are the real thing. A
+local folder plays the GitHub remote.
+"""
+
+import json
+import os
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from waystation import NoSandbox, RunFailed, RunSucceeded
+from waystation.results import HookRaised
+from waystation.testing import ScriptedAgent, ScriptedCommit
+
+from depot.forge.base import Token
+from depot.image import Image
+from depot.runner.base import (
+    ImageBrokenError,
+    ImplementRequest,
+    RunnerError,
+    RunStarted,
+    SetupFailedError,
+)
+from depot.runner.fake import FAKE_IMAGE
+from depot.runner.waystation import (
+    WaystationRunner,
+    check_init_line,
+    leftover_paths,
+)
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+OUTCOME = {"pr_title": "feat: scripted", "summary": "done"}
+GOOD_INIT = {
+    "type": "system",
+    "subtype": "init",
+    "plugins": [{"name": "mattpocock-skills", "path": "/p"}],
+    "skills": ["mattpocock-skills:implement"],
+}
+
+
+def git(path: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(path), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**IDENTITY, "PATH": os.environ["PATH"], "HOME": str(path)},
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def remote(tmp_path: Path) -> Path:
+    path = tmp_path / "remote"
+    path.mkdir()
+    git(path, "init", "--quiet", "-b", "main")
+    (path / "README.md").write_text("hello\n")
+    git(path, "add", "-A")
+    git(path, "commit", "--quiet", "-m", "init")
+    return path
+
+
+def make_runner(tmp_path: Path, agent: ScriptedAgent) -> WaystationRunner:
+    return WaystationRunner(
+        root=tmp_path / "clones",
+        agent=agent,
+        sandbox=lambda _image, _token: NoSandbox(env=IDENTITY),
+        choose_image=lambda _pin: FAKE_IMAGE,
+    )
+
+
+def request(
+    remote: Path, started: list[RunStarted], setup: str | None = None
+) -> ImplementRequest:
+    return ImplementRequest(
+        repo="o/r",
+        number=5,
+        prompt="go",
+        setup=setup,
+        sandbox_token=Token(
+            value="t",
+            expires_at=datetime(2026, 12, 3, tzinfo=UTC) + timedelta(hours=1),
+            repositories=("r",),
+            permissions={"contents": "read"},
+        ),
+        fetch_url=str(remote),
+        image_pin=None,
+        agent_wall=60,
+        agent_silence=60,
+        on_start=started.append,
+    )
+
+
+def test_a_scripted_run_is_preserved_in_the_host_clone_and_pushed(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The series lands on waystation/<run_id> in the clone; push sends it and drops it."""
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT)],
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+    started: list[RunStarted] = []
+
+    report = runner.implement(request(remote, started))
+
+    result = report.result
+    assert isinstance(result, RunSucceeded)
+    assert [s.run_id for s in started] == [result.run_id]
+    assert started[0].image == FAKE_IMAGE
+    assert result.series is not None
+    assert result.series.commits == 1
+    assert result.preserved == f"waystation/{result.run_id}"
+
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", "--quiet", str(bare)], check=True)
+    runner.push("o/r", result.run_id, str(bare), "depot/5-abc")
+
+    assert git(bare, "log", "--format=%s", "depot/5-abc").splitlines()[0] == "feat: a"
+    clone = tmp_path / "clones" / "o" / "r"
+    assert git(clone, "branch", "--list", f"waystation/{result.run_id}") == ""
+
+
+def test_uncommitted_files_are_reported_not_committed(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Salvage is off: junk the agent left is listed and never lands in the series."""
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT)],
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
+        uncommitted={"uv.lock": "junk"},
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert report.leftovers == ("uv.lock",)
+    assert isinstance(report.result, RunSucceeded)
+    assert report.result.series is not None
+    assert report.result.series.salvaged is False
+    clone = tmp_path / "clones" / "o" / "r"
+    files = git(clone, "ls-tree", "-r", "--name-only", report.result.preserved or "")
+    assert "uv.lock" not in files.splitlines()
+
+
+def test_a_failing_setup_fails_the_run_before_the_agent(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A setup command that exits non-zero fails the sandbox stage as SetupFailedError."""
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})], outcome=OUTCOME
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, [], setup="exit 3"))
+
+    assert isinstance(report.result, RunFailed)
+    assert report.result.stage == "sandbox"
+    assert isinstance(report.result.failure, HookRaised)
+    assert isinstance(report.result.failure.exception, SetupFailedError)
+    assert report.result.series is None or report.result.series.commits == 0
+
+
+def test_a_passing_setup_runs_in_the_workspace_before_the_agent(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Setup's side effects are in the workspace by the time the agent works."""
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT)],
+        commits=[ScriptedCommit("feat: a", {"seen.txt": "x"})],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, [], setup="echo built > setup.out"))
+
+    # The scripted agent's `git add -A` swept up what setup wrote, so it was already there.
+    assert isinstance(report.result, RunSucceeded)
+    clone = tmp_path / "clones" / "o" / "r"
+    files = git(clone, "ls-tree", "-r", "--name-only", report.result.preserved or "")
+    assert "setup.out" in files.splitlines()
+
+
+def test_an_init_line_without_the_plugin_aborts_the_run(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The skill check raises ImageBrokenError from the agent-output hook."""
+    bad = {**GOOD_INIT, "plugins": []}
+    agent = ScriptedAgent(lines=[json.dumps(bad)], outcome=OUTCOME)
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert isinstance(report.result, RunFailed)
+    assert isinstance(report.result.failure, HookRaised)
+    assert isinstance(report.result.failure.exception, ImageBrokenError)
+
+
+def test_a_raising_on_start_aborts_the_run_before_any_work(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The claim hook raising fails the run; the agent never runs."""
+    agent = ScriptedAgent(
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})], outcome=OUTCOME
+    )
+    runner = make_runner(tmp_path, agent)
+    req = request(remote, [])
+
+    def refuse(_started: RunStarted) -> None:
+        raise PermissionError("claimed elsewhere")
+
+    refusing = ImplementRequest(**{**req.__dict__, "on_start": refuse})
+
+    report = runner.implement(refusing)
+
+    assert isinstance(report.result, RunFailed)
+    assert isinstance(report.result.failure, HookRaised)
+    assert isinstance(report.result.failure.exception, PermissionError)
+    assert report.result.agent is None
+
+
+def test_no_image_is_a_runner_error_before_anything_runs(
+    tmp_path: Path, remote: Path
+) -> None:
+    """When there is no image to run on, implement raises RunnerError and starts nothing."""
+
+    def no_image(_pin: str | None) -> Image:
+        raise RunnerError("no depot-sandbox image on this host")
+
+    runner = WaystationRunner(
+        root=tmp_path / "clones",
+        agent=ScriptedAgent(),
+        sandbox=lambda _i, _t: NoSandbox(),
+        choose_image=no_image,
+    )
+    started: list[RunStarted] = []
+
+    with pytest.raises(RunnerError):
+        runner.implement(request(remote, started))
+
+    assert started == []
+
+
+def test_a_failed_push_error_hides_the_credential(tmp_path: Path, remote: Path) -> None:
+    """A push that fails reports an error with the URL's credential scrubbed."""
+    runner = make_runner(tmp_path, ScriptedAgent())
+    runner.implement(request(remote, []))  # makes the clone
+
+    with pytest.raises(RunnerError) as caught:
+        runner.push(
+            "o/r", "nope0000", "https://x-access-token:SECRET@127.0.0.1:1/o/r.git", "b"
+        )
+
+    assert "SECRET" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["not json", "[1]", json.dumps({"type": "assistant"}), json.dumps(GOOD_INIT)],
+)
+def test_lines_that_are_not_a_bad_init_line_pass(line: str) -> None:
+    """Only an init line missing the plugin or skill, or with errors, is a problem."""
+    assert check_init_line(line) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"plugins": []},
+        {"plugin_errors": [{"plugin": "x", "type": "t", "message": "m"}]},
+        {"skills": ["tdd"]},
+    ],
+)
+def test_a_bad_init_line_is_reported(change: dict[str, object]) -> None:
+    """A missing plugin, any plugin error, or a missing skill is a problem."""
+    assert check_init_line(json.dumps({**GOOD_INIT, **change}))
+
+
+def test_leftover_paths_come_from_porcelain_output() -> None:
+    """Modified, untracked and renamed-in-place entries all give their path."""
+    assert leftover_paths(" M a.py\n?? b/c.txt\n") == ("a.py", "b/c.txt")
+
+
+def test_the_default_image_choice_honours_the_pin_and_refuses_when_absent(
+    tmp_path: Path, remote: Path, fake_docker: object
+) -> None:
+    """With the real image choice, a pin or an empty host stops the run before it starts."""
+    runner = WaystationRunner(
+        root=tmp_path / "clones",
+        agent=ScriptedAgent(),
+        sandbox=lambda _i, _t: NoSandbox(),
+    )
+    req = request(remote, [])
+    pinned = ImplementRequest(**{**req.__dict__, "image_pin": "abc123"})
+
+    with pytest.raises(RunnerError, match="abc123"):
+        runner.implement(pinned)
+    with pytest.raises(RunnerError, match="depot image build"):
+        runner.implement(req)

@@ -1,0 +1,202 @@
+"""`FakeRunner`: scripted run results for every core test, no Docker or git."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from waystation import (
+    AgentExit,
+    AgentExited,
+    AgentUsage,
+    RunConflicted,
+    RunFailed,
+    RunSucceeded,
+    Series,
+    Stage,
+)
+from waystation.results import Conflict, Failure, HookRaised, IntegrationReport
+
+from depot.image import Image
+from depot.runner.base import (
+    ImageBrokenError,
+    ImplementOutcome,
+    ImplementReport,
+    ImplementRequest,
+    RunnerError,
+    RunStarted,
+    SetupFailedError,
+)
+
+FAKE_IMAGE = Image(
+    tag="fakeimage123",
+    image_id="sha256:fake",
+    created="2026-12-03T00:00:00Z",
+    claude_code_version="2.1.0",
+    plugin_version="1.3.2",
+)
+
+
+@dataclass(frozen=True)
+class Push:
+    """A push the runner was asked to make."""
+
+    repo: str
+    run_id: str
+    url: str
+    branch: str
+
+
+@dataclass
+class FakeRunner:
+    """Plays back the next scripted result; records what it was asked."""
+
+    image: Image = FAKE_IMAGE
+    requests: list[ImplementRequest] = field(default_factory=list)
+    pushes: list[Push] = field(default_factory=list)
+    _script: list[Callable[[str], ImplementReport]] = field(default_factory=list)
+    _unavailable: str | None = None
+    _runs: int = 0
+
+    # --- Scripting ---
+
+    def script_success(  # noqa: PLR0913 - one knob per fact a test may care about
+        self,
+        *,
+        commits: int = 1,
+        pr_title: str = "feat: scripted change",
+        summary: str = "Did the work.",
+        leftovers: tuple[str, ...] = (),
+        cost_usd: float = 0.25,
+        turns: int = 7,
+        elapsed: float = 90.0,
+    ) -> None:
+        """The next run succeeds with `commits` commits (none means nothing shipped)."""
+
+        def build(run_id: str) -> ImplementReport:
+            result = RunSucceeded(
+                run_id=run_id,
+                name=None,
+                base_sha="b" * 40,
+                elapsed={"agent": elapsed},
+                agent=_agent_exit(elapsed, cost_usd, turns),
+                series=Series(commits=commits, salvaged=False),
+                preserved=f"waystation/{run_id}" if commits else None,
+                outcome=ImplementOutcome(pr_title=pr_title, summary=summary),
+            )
+            return ImplementReport(result=result, leftovers=leftovers)
+
+        self._script.append(build)
+
+    def script_failure(
+        self, stage: Stage = "agent", failure: Failure | None = None
+    ) -> None:
+        """The next run fails at `stage` (the agent exiting non-zero by default)."""
+        what = failure or AgentExited(
+            exit_code=1, stdout_tail="out tail", stderr_tail="err tail"
+        )
+        self._script.append(
+            lambda run_id: ImplementReport(result=_failed(run_id, stage, what))
+        )
+
+    def script_conflict(self) -> None:
+        """The next run's landing conflicts (impossible by design; a Depot bug)."""
+
+        def build(run_id: str) -> ImplementReport:
+            report = IntegrationReport(
+                strategy="Integration",
+                target="main",
+                mechanism="apply",
+                target_before="b" * 40,
+                target_after=None,
+                landed=(),
+                conflict=Conflict(paths=("a.py",)),
+            )
+            return ImplementReport(
+                result=RunConflicted(
+                    run_id=run_id,
+                    name=None,
+                    base_sha="b" * 40,
+                    elapsed={},
+                    agent=None,
+                    series=Series(commits=1, salvaged=False),
+                    preserved=f"waystation/{run_id}",
+                    outcome=ImplementOutcome(pr_title="feat: x", summary="s"),
+                    report=report,
+                )
+            )
+
+        self._script.append(build)
+
+    def script_image_broken(self) -> None:
+        """The next run's init line lacks the plugin: the skill check aborts it."""
+        self.script_failure(
+            "agent",
+            HookRaised(
+                hook="agent_output",
+                function="skill_check",
+                exception=ImageBrokenError("init line does not list mattpocock-skills"),
+            ),
+        )
+
+    def script_setup_failure(self) -> None:
+        """The next run's `setup` command fails in the sandbox."""
+        self.script_failure(
+            "sandbox",
+            HookRaised(
+                hook="sandbox_ready",
+                function="setup",
+                exception=SetupFailedError("setup exited 1: no such file"),
+            ),
+        )
+
+    def script_unavailable(self, message: str) -> None:
+        """Every run fails to start at all, as with no image on the host."""
+        self._unavailable = message
+
+    # --- The Runner seam ---
+
+    def implement(self, request: ImplementRequest) -> ImplementReport:
+        """Call `on_start` as waystation's run-start hook would, then play the script."""
+        self.requests.append(request)
+        if self._unavailable is not None:
+            raise RunnerError(self._unavailable)
+        self._runs += 1
+        run_id = f"run{self._runs:05d}"
+        try:
+            request.on_start(RunStarted(run_id=run_id, image=self.image))
+        except Exception as exc:
+            hook = HookRaised(hook="run_start", function="on_start", exception=exc)
+            return ImplementReport(result=_failed(run_id, "workspace", hook))
+        build = self._script.pop(0) if self._script else None
+        if build is None:
+            self.script_success()
+            build = self._script.pop(0)
+        return build(run_id)
+
+    def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
+        """Record the push."""
+        self.pushes.append(Push(repo, run_id, url, branch))
+
+
+def _agent_exit(elapsed: float, cost_usd: float, turns: int) -> AgentExit:
+    return AgentExit(
+        exit_code=0,
+        elapsed=elapsed,
+        hanging=False,
+        usage=AgentUsage(
+            input_tokens=1, output_tokens=1, cost_usd=cost_usd, turns=turns
+        ),
+    )
+
+
+def _failed(run_id: str, stage: Stage, failure: Failure) -> RunFailed:
+    return RunFailed(
+        run_id=run_id,
+        name=None,
+        base_sha=None,
+        elapsed={},
+        agent=None,
+        series=None,
+        preserved=None,
+        stage=stage,
+        failure=failure,
+    )

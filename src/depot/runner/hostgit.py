@@ -1,0 +1,65 @@
+"""Plain git on the host: the clone waystation runs from, and the push after a run.
+
+Waystation lands only on a local checkout, so Depot keeps one clone per repo. Credentials
+ride in the URL of each command and are never written into the clone's config, and any
+error message has them scrubbed before it leaves here.
+"""
+
+import re
+import subprocess
+from pathlib import Path
+
+from depot.runner.base import RunnerError
+
+# Waystation needs a git identity on the host clone, or the run is refused.
+IDENTITY = {"user.name": "depot", "user.email": "depot@users.noreply.github.com"}
+_CREDENTIAL = re.compile(r"(://)[^/@\s]+@")
+
+
+def scrub(text: str) -> str:
+    """Hide the credential in any URL in `text`."""
+    return _CREDENTIAL.sub(r"\1***@", text)
+
+
+def _git(clone: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(clone), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise RunnerError(
+            scrub(f"git {args[0]} failed: {done.stderr.strip() or done.stdout.strip()}")
+        )
+    return done.stdout.strip()
+
+
+def clone_path(root: Path, repo: str) -> Path:
+    """Where `repo`'s host clone lives under `root`."""
+    owner, name = repo.split("/")
+    return root / owner / name
+
+
+def ensure_clone(root: Path, repo: str) -> Path:
+    """Create the host clone for `repo` if it is not there yet; return its path."""
+    path = clone_path(root, repo)
+    if not (path / ".git").exists():
+        path.mkdir(parents=True, exist_ok=True)
+        _git(path, "init", "--quiet")
+        for key, value in IDENTITY.items():
+            _git(path, "config", key, value)
+    return path
+
+
+def fetch_default_branch(clone: Path, url: str) -> str:
+    """Fetch the remote's default branch into the clone; return its tip sha."""
+    _git(clone, "fetch", "--quiet", url, "HEAD")
+    return _git(clone, "rev-parse", "FETCH_HEAD")
+
+
+def push_run(clone: Path, url: str, run_id: str, branch: str) -> None:
+    """Push `waystation/<run_id>` to `branch` on `url`, then drop the local ref."""
+    local = f"waystation/{run_id}"
+    _git(clone, "push", "--quiet", url, f"refs/heads/{local}:refs/heads/{branch}")
+    _git(clone, "branch", "-D", local)

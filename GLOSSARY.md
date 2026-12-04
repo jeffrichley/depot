@@ -12,6 +12,14 @@ _Avoid_: task, job, work item
 A comment on a **Ticket** that states what to build and how to tell it's done. When a Ticket has one, the newest is its contract and the body is background.
 _Avoid_: spec comment, triage notes
 
+**Claim**:
+The mark that a **Ticket** is being worked: a label plus a comment naming host, run id and image, written and re-read before any sandbox starts so no Ticket runs twice. An Escalation or an opened PR ends it.
+_Avoid_: lock, lease
+
+**Runner**:
+Depot's one door to waystation and to git on the host: it runs an agent in a sandbox and pushes the result.
+_Avoid_: executor, worker
+
 **Watch list**:
 The repos Depot takes **Tickets** from. A repo not on it is never touched.
 _Avoid_: tracked repos, targets
