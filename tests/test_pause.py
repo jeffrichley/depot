@@ -1,7 +1,7 @@
 """The Pause tripwire: one strike on an auto-merged PR stops auto-merge in the repo.
 
 Driven through `depot watch` with FakeForge and FakeRunner. Tests read back the facts
-the Forge holds (Pause issues, armed and merged PRs, Tiers), never label strings.
+the Forge holds (Pause issues, merged PRs, Tiers), never label strings.
 """
 
 from collections.abc import Callable
@@ -38,20 +38,19 @@ def lane_pr(world: WatchWorld, number: int) -> PullRequestRef:
     return PullRequestRef(repo=REPO, number=world.forge.pull_requests()[-1].number)
 
 
-def test_a_revert_of_a_t1_pr_pauses_the_repo_and_disarms_an_armed_pr(
+def test_a_revert_of_a_t1_pr_pauses_the_repo_and_the_lane_head_does_not_merge(
     world: WatchWorld,
 ) -> None:
-    """The strike opens one Pause issue and takes auto-merge off the armed PR."""
+    """The strike opens one Pause issue and the green lane head stays unmerged."""
     pr = lane_pr(world, 1)
     world.watch()  # promoted to the lane head
-    world.forge.arm_merge(pr, world.forge.head_sha(pr))
-    assert world.forge.is_armed(pr)
+    world.forge.run_ci(pr, True)
     strike(world, 50)
 
-    world.watch()
+    world.watch(polls=2)
 
     assert world.forge.pause_issue(REPO) is not None
-    assert not world.forge.is_armed(pr)
+    assert world.forge.merged_prs(REPO) == []
 
 
 def test_an_incident_on_a_t0_pr_pauses_the_repo(world: WatchWorld) -> None:

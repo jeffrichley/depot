@@ -36,6 +36,7 @@ from depot.forge.base import (
     GateStatus,
     HeadMovedError,
     LanePR,
+    NotMergeableError,
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
@@ -65,20 +66,6 @@ JWT_LIFETIME_SECONDS = 540
 UPDATE_POLLS = 30
 UPDATE_POLL_SECONDS = 2.0
 SUCCESS = "success"
-
-ARM_MUTATION = """
-mutation($id: ID!, $sha: GitObjectID!) {
-  enablePullRequestAutoMerge(input: {
-    pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $sha
-  }) { pullRequest { number } }
-}
-"""
-
-DISARM_MUTATION = """
-mutation($id: ID!) {
-  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { number } }
-}
-"""
 
 # Depot's own label encoding; none of it leaves this module.
 READY_LABEL = "ready-for-agent"
@@ -1009,7 +996,7 @@ class GitHubForge:
             return GateStatus.HEAD_MOVED
         # `dirty` is a conflict with the base. Calling it BEHIND sends the lane to
         # update-branch, which raises the conflict the Resolver handles; as PASSING,
-        # arming would fail on every poll.
+        # the merge would fail on every poll.
         if pull["mergeable_state"] in ("behind", "dirty"):
             return GateStatus.BEHIND
         if pull["mergeable_state"] == "unknown":
@@ -1054,38 +1041,9 @@ class GitHubForge:
             self._sleep(UPDATE_POLL_SECONDS)
         raise ForgeError(f"{pr.repo}#{pr.number} head did not change after the update")
 
-    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
-        """Arm auto-merge with `expectedHeadOid`; merge `sha` directly if already clean."""
+    def merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Squash-merge `pr` now, pinned to `sha`: GitHub refuses any other head."""
         token = self.write_token(pr.repo).value
-        pull = self._pull(pr, token)
-        if pull["head"]["sha"] != sha:
-            raise HeadMovedError(f"{pr.repo}#{pr.number} head is not {sha}")
-        response = self._request(
-            "POST",
-            "/graphql",
-            token,
-            json={
-                "query": ARM_MUTATION,
-                "variables": {"id": pull["node_id"], "sha": sha},
-            },
-        )
-        _ok(response, f"arm auto-merge on {pr.repo}#{pr.number}")
-        errors = response.json().get("errors")
-        if not errors:
-            return
-        message = "; ".join(e["message"] for e in errors)
-        if "already enabled" in message.lower():
-            return  # re-armed on a restart: the arming at `sha` stands (unverified live)
-        if "clean status" in message.lower():
-            # Nothing blocks the PR, so there is nothing to wait for: merge now, still
-            # pinned to `sha` (409 means the head moved).
-            self._merge_now(pr, sha, token)
-            return
-        if self._pull(pr, token)["head"]["sha"] != sha:
-            raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
-        raise ForgeError(f"GitHub refused to arm {pr.repo}#{pr.number}: {message}")
-
-    def _merge_now(self, pr: PullRequestRef, sha: str, token: str) -> None:
         response = self._request(
             "PUT",
             f"/repos/{pr.repo}/pulls/{pr.number}/merge",
@@ -1094,6 +1052,11 @@ class GitHubForge:
         )
         if response.status_code == httpx.codes.CONFLICT:
             raise HeadMovedError(f"{pr.repo}#{pr.number} head moved from {sha}")
+        if response.status_code == httpx.codes.METHOD_NOT_ALLOWED:
+            message = response.json().get("message", "")
+            raise NotMergeableError(
+                f"{pr.repo}#{pr.number} is not mergeable: {message}"
+            )
         _ok(response, f"merge {pr.repo}#{pr.number}")
 
     # --- Revert counter (ticket #37): the encoding is in `github_reverts` ---------
@@ -1141,23 +1104,6 @@ class GitHubForge:
     def record_strike(self, repo: str, pr: PullRequestRef, why: str) -> str:
         """Open the Pause issue or comment on the open one."""
         return self._pause.record_strike(repo, pr, why)
-
-    def disarm_merge(self, pr: PullRequestRef) -> None:
-        """Disable auto-merge on `pr`; a PR with none armed is left alone."""
-        token = self.write_token(pr.repo).value
-        response = self._request(
-            "POST",
-            "/graphql",
-            token,
-            json={
-                "query": DISARM_MUTATION,
-                "variables": {"id": self._pull(pr, token)["node_id"]},
-            },
-        )
-        _ok(response, f"disarm auto-merge on {pr.repo}#{pr.number}")
-        errors = response.json().get("errors")
-        if errors and "not enabled" not in str(errors).lower():
-            raise ForgeError(f"GitHub could not disarm {pr.repo}#{pr.number}: {errors}")
 
 
 _MODE = re.compile(r"^(?:old mode|new mode|new file mode|deleted file mode) (\d+)$")

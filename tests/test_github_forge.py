@@ -23,6 +23,7 @@ from depot.forge.base import (
     ForgeError,
     GateStatus,
     HeadMovedError,
+    NotMergeableError,
     PullRequestRef,
     Scope,
 )
@@ -77,8 +78,6 @@ class FakeGitHub:
         self.check_runs: list[dict[str, Any]] = []
         self.update_response = httpx.Response(202, json={})
         self.update_heads: list[str] = []  # heads the PR shows after each update poll
-        self.graphql_errors: list[dict[str, Any]] = []
-        self.graphql_bodies: list[dict[str, Any]] = []
         self.merge_response = httpx.Response(200, json={"merged": True})
         self.merge_bodies: list[dict[str, Any]] = []
         self.update_bodies: list[dict[str, Any]] = []
@@ -95,9 +94,6 @@ class FakeGitHub:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path == "/graphql" and b"enablePullRequestAutoMerge" in request.content:
-            self.graphql_bodies.append(json.loads(request.content))
-            return httpx.Response(200, json={"errors": self.graphql_errors})
         if path == f"/repos/{REPO}/pulls/5":
             if "diff" in request.headers.get("accept", ""):
                 return httpx.Response(200, text=self.diff_text)
@@ -507,58 +503,45 @@ def test_gate_status_refuses_to_judge_a_repo_with_no_required_checks(
         forge.gate_status(PR, "h1")
 
 
-def test_arm_merge_sends_the_expected_head_oid(
+def test_merge_puts_a_squash_pinned_to_the_classified_sha(
     forge: GitHubForge, github: FakeGitHub
 ) -> None:
-    """The mutation carries the classified SHA as `expectedHeadOid`."""
-    forge.arm_merge(PR, "h1")
-
-    (body,) = github.graphql_bodies
-    assert "expectedHeadOid: $sha" in body["query"]
-    assert body["variables"] == {"id": "PR_node", "sha": "h1"}
-    assert github.merge_bodies == []
-
-
-def test_arm_merge_refuses_a_head_that_is_not_the_one_given(
-    forge: GitHubForge, github: FakeGitHub
-) -> None:
-    """A moved head fails the verb before anything is armed."""
-    with pytest.raises(HeadMovedError):
-        forge.arm_merge(PR, "old")
-
-    assert github.graphql_bodies == []
-
-
-def test_arm_merge_merges_that_sha_directly_when_nothing_blocks_the_pr(
-    forge: GitHubForge, github: FakeGitHub
-) -> None:
-    """A PR in clean status cannot be armed; it is merged pinned to the SHA."""
-    github.graphql_errors = [{"message": "Pull request is in clean status"}]
-
-    forge.arm_merge(PR, "h1")
+    """The merge is one REST call carrying the classified SHA, and no GraphQL."""
+    forge.merge(PR, "h1")
 
     assert github.merge_bodies == [{"sha": "h1", "merge_method": "squash"}]
 
 
-def test_a_direct_merge_that_finds_the_head_moved_fails(
+def test_a_merge_that_finds_the_head_moved_fails(
     forge: GitHubForge, github: FakeGitHub
 ) -> None:
     """GitHub's 409 on the pinned merge is a moved head."""
-    github.graphql_errors = [{"message": "Pull request is in clean status"}]
     github.merge_response = httpx.Response(409, json={"message": "Head changed"})
 
     with pytest.raises(HeadMovedError):
-        forge.arm_merge(PR, "h1")
+        forge.merge(PR, "h1")
 
 
-def test_arm_merge_fails_on_any_other_refusal(
+def test_a_merge_github_will_not_make_yet_is_not_mergeable(
     forge: GitHubForge, github: FakeGitHub
 ) -> None:
-    """An unexplained GraphQL error never reads as armed."""
-    github.graphql_errors = [{"message": "Auto merge is not allowed"}]
+    """GitHub's 405 (checks not green, base not fresh) is a wait, not a failure."""
+    github.merge_response = httpx.Response(405, json={"message": "not mergeable"})
 
-    with pytest.raises(ForgeError):
-        forge.arm_merge(PR, "h1")
+    with pytest.raises(NotMergeableError):
+        forge.merge(PR, "h1")
+
+
+def test_a_merge_fails_on_any_other_refusal(
+    forge: GitHubForge, github: FakeGitHub
+) -> None:
+    """An unexplained refusal is a ForgeError, never a wait."""
+    github.merge_response = httpx.Response(403, json={"message": "forbidden"})
+
+    with pytest.raises(ForgeError) as raised:
+        forge.merge(PR, "h1")
+
+    assert not isinstance(raised.value, NotMergeableError)
 
 
 def test_update_branch_waits_for_the_new_head_and_returns_it(

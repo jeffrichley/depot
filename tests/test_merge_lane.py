@@ -73,13 +73,13 @@ def test_t0_and_t1_prs_merge_one_after_the_other_oldest_first(
     assert world.forge.merged_prs(REPO) == [first.number, second.number]
 
 
-def test_a_pr_is_armed_only_at_the_sha_it_was_classified_at(world: WatchWorld) -> None:
-    """Armed at the head the Bar judged; a head pushed after arming never merges."""
+def test_a_pr_merges_only_at_the_sha_it_was_classified_at(world: WatchWorld) -> None:
+    """Merged at the head the Bar judged; a head pushed after it never merges unseen."""
     [pr] = open_prs(world, DOCS)
     classified = world.forge.head_sha(pr)
 
-    world.watch(polls=2)  # promoted, check unfinished: nothing armed yet
-    assert not world.forge.is_armed(pr)
+    world.watch(polls=2)  # promoted, check unfinished: nothing merged yet
+    assert world.forge.merged_prs(REPO) == []
     world.forge.run_ci(pr, True)
     world.forge.push(pr, "sneaked-in")  # head moves after the check, before the lane
     world.forge.run_ci(pr, True)
@@ -89,6 +89,18 @@ def test_a_pr_is_armed_only_at_the_sha_it_was_classified_at(world: WatchWorld) -
     assert (
         world.forge.merged_prs(REPO) == []
     )  # a pushed head is classified first, never merged unseen
+
+
+def test_a_paused_repo_never_merges_its_green_head(world: WatchWorld) -> None:
+    """Pause stops the lane itself: a green classified head stays unmerged."""
+    [pr] = open_prs(world, DOCS)
+    world.watch(polls=2)  # promoted, check unfinished
+    world.forge.run_ci(pr, True)
+    world.forge.record_strike(REPO, world.forge.add_merged_pr(REPO, 90), "strike")
+
+    world.watch(polls=3)
+
+    assert world.forge.merged_prs(REPO) == []
 
 
 def test_nothing_else_merges_while_the_head_is_in_flight(world: WatchWorld) -> None:
@@ -126,7 +138,7 @@ def test_a_head_behind_its_base_is_updated_and_restamped_when_its_diff_is_unchan
 
     world.watch(polls=1)  # promoted and updated
     world.forge.run_ci(pr, True)
-    world.watch(polls=3)  # restamped, then armed and merged
+    world.watch(polls=3)  # restamped, then merged
 
     assert world.forge.head_sha(pr) != old_head
     assert world.forge.merged_prs(REPO) == [pr.number]
@@ -154,7 +166,7 @@ def test_a_head_whose_own_diff_changed_after_update_is_assessed_again(
 def test_a_reassessment_that_says_t2_takes_the_pr_out_of_the_lane(
     world: WatchWorld,
 ) -> None:
-    """The new head fails the Assessor: Tier T2, escalated, never armed or merged."""
+    """The new head fails the Assessor: Tier T2, escalated, never merged."""
     [pr] = open_prs(world, SOURCE)
     world.forge.advance_base(REPO)
     world.forge.script_update_changes_diff(pr, CHANGED)
@@ -204,7 +216,7 @@ def test_a_head_whose_required_check_fails_is_escalated(world: WatchWorld) -> No
     assert world.forge.merged_prs(REPO) == [second.number]
 
 
-def test_a_t2_pr_is_never_updated_or_armed(world: WatchWorld) -> None:
+def test_a_t2_pr_is_never_updated_or_merged(world: WatchWorld) -> None:
     """T2 never enters the lane, however green or behind it is."""
     [pr] = open_prs(world, PROTECTED)
     world.forge.advance_base(REPO)
@@ -213,7 +225,7 @@ def test_a_t2_pr_is_never_updated_or_armed(world: WatchWorld) -> None:
     world.watch(polls=3)
 
     assert world.forge.times_updated(pr) == 0
-    assert not world.forge.is_armed(pr)
+    assert world.forge.merged_prs(REPO) == []
     assert world.forge.merged_prs(REPO) == []
 
 
@@ -271,7 +283,7 @@ def test_the_plan_skips_a_repo_whose_gate_is_unsound(world: WatchWorld) -> None:
     assert "strict checks are off" in data["repos_skipped"][0]["detail"]
 
 
-def test_a_repo_with_an_unsound_gate_is_never_armed(world: WatchWorld) -> None:
+def test_a_repo_with_an_unsound_gate_is_never_merged(world: WatchWorld) -> None:
     """The lane works only repos whose Gate verified clean."""
     [pr] = open_prs(world, DOCS)
     world.forge.run_ci(pr, True)
@@ -279,7 +291,7 @@ def test_a_repo_with_an_unsound_gate_is_never_armed(world: WatchWorld) -> None:
 
     world.watch(polls=2)
 
-    assert not world.forge.is_armed(pr)
+    assert world.forge.merged_prs(REPO) == []
 
 
 @pytest.mark.parametrize(
@@ -298,7 +310,7 @@ def test_a_queued_pr_leaves_the_lane_when_depot_toml_stops_allowing_auto_merge(
 
     world.watch(polls=3)
 
-    assert not world.forge.is_armed(pr)
+    assert world.forge.merged_prs(REPO) == []
     assert world.forge.pr_escalated(pr)
     assert world.forge.merged_prs(REPO) == []
 
@@ -315,7 +327,7 @@ def diff_at(sha: str, *files: FileChange) -> PullRequestDiff:
 
 
 def test_the_same_head_needs_no_new_stamp() -> None:
-    """Classified at this very head: it can be armed as it is."""
+    """Classified at this very head: it can merge as it is."""
     diff = diff_at("a", SOURCE)
 
     assert stamp_needed(known("a", diff.digest), diff) is Stamp.CURRENT

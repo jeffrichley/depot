@@ -1,6 +1,6 @@
 # The Forge seam speaks domain verbs, not forge primitives
 
-Depot talks to GitHub only through one `Forge` protocol whose methods are domain verbs (`list_tickets`, `claim_ticket`, `open_pr`, `gate_status`, `arm_merge`, `find_reverts`, `escalate`, ...), with `GitHubForge` the only v1 implementation; label names, comment formats and branch naming live in the adapter, never the core. We chose this over a thin client (`add_label`, `create_pr`) so a later GitLab adapter can map each verb onto that forge's own mechanisms without the core changing, and so the core can be tested against an in-memory `FakeForge` that holds domain facts rather than labels.
+Depot talks to GitHub only through one `Forge` protocol whose methods are domain verbs (`list_tickets`, `claim_ticket`, `open_pr`, `gate_status`, `merge`, `find_reverts`, `escalate`, ...), with `GitHubForge` the only v1 implementation; label names, comment formats and branch naming live in the adapter, never the core. We chose this over a thin client (`add_label`, `create_pr`) so a later GitLab adapter can map each verb onto that forge's own mechanisms without the core changing, and so the core can be tested against an in-memory `FakeForge` that holds domain facts rather than labels.
 
 ## Consequences
 

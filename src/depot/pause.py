@@ -5,7 +5,7 @@ counts in the figures but never pauses). Each poll, per Watch list repo, `PauseS
 
 1. records every unrecorded strike with the Forge, which opens the repo's one Pause
    issue or comments on the open one;
-2. while the repo is Paused, disarms every armed Merge lane PR.
+2. remembers which repos are Paused.
 
 The rest of the Pause lives where the work is: the Bar sends every new PR to T2 citing
 the Pause (`bar.decide`), the Merge lane does not advance (`Daemon.lane_step`), and
@@ -18,7 +18,7 @@ holds the last poll's view for anything in the same process.
 import logging
 from collections.abc import Mapping
 
-from depot.forge.base import Forge, ForgeError, PullRequestRef
+from depot.forge.base import ForgeError, PullRequestRef
 from depot.reverts import WINDOW, RepoScan
 from depot.watch import PollContext
 
@@ -33,7 +33,7 @@ def strike_reason(pr: PullRequestRef) -> str:
 
 
 class PauseStep:
-    """The poll step: record strikes, then keep a Paused repo's merges disarmed."""
+    """The poll step: record strikes, then note which repos are Paused."""
 
     def __init__(self, scans: Mapping[str, RepoScan] | None = None) -> None:
         """`scans` is the Revert scan's `last`: a repo it counted no strike in is skipped."""
@@ -60,10 +60,3 @@ class PauseStep:
             self.paused.pop(repo, None)
             return
         self.paused[repo] = url
-        disarm_lane(forge, repo)
-
-
-def disarm_lane(forge: Forge, repo: str) -> None:
-    """Take auto-merge off every PR in `repo`'s Merge lane."""
-    for entry in forge.lane_queue(repo):
-        forge.disarm_merge(entry.ref)

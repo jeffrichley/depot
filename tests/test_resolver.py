@@ -60,7 +60,7 @@ def test_a_conflicting_head_is_resolved_and_merges_through_the_lane(
 
     world.watch(polls=1)  # the conflict, the resolve, the force-push
     world.forge.run_ci(pr, True)
-    world.watch(polls=2)  # the Bar judged the new head, so it is armed
+    world.watch(polls=2)  # the Bar judged the new head, so it merges
 
     assert world.forge.merged_prs(REPO) == [pr.number]
     assert world.forge.is_marked_resolved(pr)
@@ -135,7 +135,7 @@ def test_a_resolve_inside_the_original_diff_is_judged_by_the_bar_again(
     world.watch(polls=1)  # the resolve, then the Bar on the head it pushed
 
     assert len(world.runner.assess_requests) == 2
-    assert not world.forge.is_armed(pr)
+    assert world.forge.merged_prs(REPO) == []
 
 
 def test_a_resolved_head_with_an_identical_own_diff_is_still_judged_by_the_bar(

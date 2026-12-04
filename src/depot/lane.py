@@ -14,10 +14,12 @@ brake stops queued PRs too). Then:
    of blocking the PRs behind it. Unfinished: wait;
 3. green on a head the Bar did not classify: **re-stamp** the Tier to this head if the
    PR's own diff is byte-identical to the classified one, otherwise **re-assess** it
-   through the Bar; either way arming waits for the next poll;
-4. green on the classified head: `arm_merge` at exactly that SHA.
+   through the Bar; either way the merge waits for the next poll;
+4. green on the classified head: `merge` at exactly that SHA, now. Depot merges
+   itself; GitHub's auto-merge is never used. A forge that says "not mergeable yet"
+   is waited out, and a Paused repo is never merged.
 
-Only the head is ever updated or armed; a T2 PR never enters the lane.
+Only the head is ever updated or merged; a T2 PR never enters the lane.
 """
 
 import logging
@@ -36,6 +38,7 @@ from depot.forge.base import (
     GateStatus,
     HeadMovedError,
     LanePR,
+    NotMergeableError,
     PullRequestDiff,
     Tier,
 )
@@ -45,7 +48,7 @@ log = logging.getLogger("depot.lane")
 
 
 class Stamp(StrEnum):
-    """What a head needs before it may be armed."""
+    """What a head needs before it may merge."""
 
     CURRENT = "current"  # the Tier was classified at exactly this head
     RESTAMP = "restamp"  # a new head, the PR's own diff unchanged: carry the Tier over
@@ -122,7 +125,7 @@ class MergeLane:
                 "lane head runs CI, so it leaves the lane for Jeff.",
             )
         elif status is GateStatus.PASSING:
-            self._arm(head, diff, config)
+            self._merge(head, diff, config)
         # PENDING waits; MERGED and HEAD_MOVED leave nothing to do this poll.
 
     def _update(self, head: LanePR) -> None:
@@ -133,14 +136,18 @@ class MergeLane:
         except HeadMovedError:
             log.info("%s#%s moved during update-branch", head.ref.repo, head.ref.number)
 
-    def _arm(self, head: LanePR, diff: PullRequestDiff, config: RepoConfig) -> None:
+    def _merge(self, head: LanePR, diff: PullRequestDiff, config: RepoConfig) -> None:
         ref = head.ref
         match stamp_needed(self.forge.read_classification(ref), diff):
             case Stamp.CURRENT:
+                if self.forge.pause_issue(ref.repo) is not None:
+                    return  # Paused between the lane step's check and now
                 try:
-                    self.forge.arm_merge(ref, diff.head_sha)
+                    self.forge.merge(ref, diff.head_sha)
                 except HeadMovedError:
-                    log.info("%s#%s moved before arming", ref.repo, ref.number)
+                    log.info("%s#%s moved before merging", ref.repo, ref.number)
+                except NotMergeableError:
+                    log.info("%s#%s not mergeable yet", ref.repo, ref.number)
             case Stamp.RESTAMP:
                 self.forge.record_classification(ref, diff.head_sha, diff.digest)
             case Stamp.REASSESS:

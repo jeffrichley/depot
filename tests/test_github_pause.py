@@ -1,8 +1,8 @@
-"""GitHubForge's Pause issue and disarm, against a scripted GitHub.
+"""GitHubForge's Pause issue, against a scripted GitHub.
 
 The live behaviour is the contract suite's (`just contract`); these pin the rules the
 adapter owns: which PRs are strikes, that a strike is recorded once whether the issue
-is open or closed, one open Pause issue per repo, and what a disarm sends.
+is open or closed, one open Pause issue per repo.
 """
 
 # ruff: noqa: F811 - the shared `forge` fixture is imported, then requested by name
@@ -190,17 +190,3 @@ def test_the_open_pause_issue_is_the_repos_pause(
 
     github.issues = [pause_issue(4)]
     assert forge.pause_issue(REPO) == "https://x/issues/4"
-
-
-def test_disarm_disables_auto_merge_on_the_pr(
-    github: PauseGitHub, forge: GitHubForge
-) -> None:
-    """The disarm is a disablePullRequestAutoMerge mutation on the PR's node."""
-    github.pulls = {5: {**pull(5), "node_id": "PR_5"}}
-
-    forge.disarm_merge(PR)
-
-    [(path, body)] = [p for p in github.posts if p[0] == "/graphql"]
-    assert "disablePullRequestAutoMerge" in body["query"]
-    assert body["variables"] == {"id": "PR_5"}
-    assert path == "/graphql"

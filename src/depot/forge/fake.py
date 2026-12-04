@@ -21,6 +21,7 @@ from depot.forge.base import (
     GateStatus,
     HeadMovedError,
     LanePR,
+    NotMergeableError,
     PullRequest,
     PullRequestDiff,
     PullRequestRef,
@@ -49,13 +50,12 @@ SANDBOX_PERMISSIONS = {"issues": "read", "contents": "read"}
 
 @dataclass
 class _PullRequest:
-    """One fake pull request: its head, its CI result, and what is armed."""
+    """One fake pull request: its head, its CI result, and whether it merged."""
 
     head: str
     conflicts: bool
     ci: bool | None = None  # None: the required check has not finished on this head
     behind: bool = False
-    armed_sha: str | None = None
     merged: bool = False
     updates: int = 0
 
@@ -495,10 +495,6 @@ class FakeForge:
         """How many times the PR's branch was updated from its base."""
         return self._pulls[pr].updates
 
-    def is_armed(self, pr: PullRequestRef) -> bool:
-        """True when auto-merge was ever armed on the PR."""
-        return self._pulls[pr].armed_sha is not None
-
     def merged_prs(self, repo: str) -> list[int]:
         """The numbers of the PRs of `repo` that merged, in order."""
         return [
@@ -523,12 +519,11 @@ class FakeForge:
         return self._pulls[pr].head
 
     def run_ci(self, pr: PullRequestRef, passed: bool) -> None:
-        """Finish the required check on `pr`'s head; it merges if armed and sound."""
+        """Finish the required check on `pr`'s head."""
         self._pulls[pr].ci = passed
-        self._settle(pr)
 
     def push(self, pr: PullRequestRef, head: str) -> None:
-        """Push a new head; the required check starts over. Arming stays as it was."""
+        """Push a new head; the required check starts over."""
         pull = self._pulls[pr]
         pull.head = head
         pull.ci = None
@@ -538,17 +533,6 @@ class FakeForge:
         for ref, pull in self._pulls.items():
             if ref.repo == repo and not pull.merged:
                 pull.behind = True
-
-    def _settle(self, pr: PullRequestRef) -> None:
-        # Strict checks plus an armed SHA: merge only that exact, green, fresh head.
-        pull = self._pulls[pr]
-        if (
-            pull.armed_sha == pull.head
-            and pull.ci is True
-            and not pull.behind
-            and not pull.merged
-        ):
-            pull.merged = True
 
     def gate_status(self, pr: PullRequestRef, sha: str) -> GateStatus:
         """Merged, then head-moved, then behind, then the check's own result."""
@@ -580,15 +564,16 @@ class FakeForge:
                 )
         return pull.head
 
-    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
-        """Arm `sha` only; any other head fails, and a later push never inherits it."""
+    def merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Merge `sha` now: any other head fails, and so does one not green and fresh."""
         pull = self._pulls[pr]
         if pull.head != sha:
             raise HeadMovedError(
                 f"{pr.repo}#{pr.number} head is {pull.head}, not {sha}"
             )
-        pull.armed_sha = sha
-        self._settle(pr)
+        if pull.merged or pull.ci is not True or pull.behind:
+            raise NotMergeableError(f"{pr.repo}#{pr.number} is not mergeable yet")
+        pull.merged = True
 
     # --- Assessor (ticket #30) ---
 
@@ -982,10 +967,6 @@ class FakeForge:
         if pr not in pause.strikes:
             pause.strikes.append(pr)
         return self._issue_url(pause.number)
-
-    def disarm_merge(self, pr: PullRequestRef) -> None:
-        """Take auto-merge off `pr`; a PR that is not armed is left alone."""
-        self._pulls[pr].armed_sha = None
 
     # What a test reads back
 

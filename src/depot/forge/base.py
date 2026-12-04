@@ -38,6 +38,10 @@ class HeadMovedError(ForgeError):
     """The pull request's head is not the commit the caller meant."""
 
 
+class NotMergeableError(ForgeError):
+    """The forge will not merge the pull request yet; the caller waits and retries."""
+
+
 class BranchConflictError(ForgeError):
     """Updating a pull request's branch from its base hit a merge conflict."""
 
@@ -458,14 +462,16 @@ class Forge(Protocol):
         """
         ...
 
-    def arm_merge(self, pr: PullRequestRef, sha: str) -> None:
-        """Arm auto-merge so `pr` merges only if its head is exactly `sha`.
+    def merge(self, pr: PullRequestRef, sha: str) -> None:
+        """Merge `pr` now, only if its head is exactly `sha`.
 
-        Postcondition: no other commit is ever merged by this arming; if the head is
-        not `sha` the verb fails instead.
+        Postcondition: no other commit is ever merged by this call; if the head is not
+        `sha`, or the pull request is not mergeable yet, the verb fails instead.
 
         Raises:
             HeadMovedError: the head is not `sha`.
+            NotMergeableError: the head is `sha` but the forge will not merge it yet
+                (required checks not green, base not fresh); ask again later.
         """
         ...
 
@@ -659,12 +665,5 @@ class Forge(Protocol):
         Postconditions: a repo has at most one open Pause issue; a strike while one is
         open comments on it rather than opening another; recording `pr` twice leaves
         one record, so the strike is never unrecorded; the issue is an Escalation.
-        """
-        ...
-
-    def disarm_merge(self, pr: PullRequestRef) -> None:
-        """Take auto-merge off `pr`.
-
-        Postcondition: `pr` is not armed; one that was never armed is left alone.
         """
         ...

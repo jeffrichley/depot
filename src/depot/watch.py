@@ -425,7 +425,7 @@ class Daemon:
         A lane head holds a concurrency slot. A repo with a waiting PR and no head
         promotes its oldest only when a slot is free; this step runs before
         `claim_step`, so the slot goes to the lane first. Only repos with a sound Gate
-        are touched: arming on an unsound one would defeat it.
+        are touched: merging on an unsound one would defeat it.
         """
         for repo in self._workable_repos(ctx):
             try:
