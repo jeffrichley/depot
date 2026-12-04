@@ -308,3 +308,35 @@ def test_the_default_image_choice_honours_the_pin_and_refuses_when_absent(
         runner.implement(pinned)
     with pytest.raises(RunnerError, match="depot image build"):
         runner.implement(req)
+
+
+LIMIT_TEXT = "You've hit your session limit · resets 3:45pm"
+
+
+def test_a_limit_hit_in_the_agents_output_is_reported_beyond_the_failure_tail(
+    tmp_path: Path, remote: Path
+) -> None:
+    """An error result line carrying the limit message is kept on the report."""
+    hit = {"type": "result", "subtype": "error", "is_error": True, "result": LIMIT_TEXT}
+    agent = ScriptedAgent(lines=[json.dumps(GOOD_INIT), json.dumps(hit)], exit_code=1)
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert isinstance(report.result, RunFailed)
+    assert report.limit_message == LIMIT_TEXT
+
+
+def test_an_agent_quoting_the_limit_message_is_not_a_limit_hit(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Only an error result counts; assistant text that quotes the message does not."""
+    chatter = {"type": "assistant", "message": {"content": LIMIT_TEXT}}
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT), json.dumps(chatter)], outcome=OUTCOME
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    assert report.limit_message is None

@@ -13,8 +13,12 @@ A comment on a **Ticket** that states what to build and how to tell it's done. W
 _Avoid_: spec comment, triage notes
 
 **Claim**:
-The mark that a **Ticket** is being worked: a label plus a comment naming host, run id and image, written and re-read before any sandbox starts so no Ticket runs twice. An Escalation or an opened PR ends it.
+The mark that a **Ticket** is being worked: a label plus a comment naming host, run id and image, written and re-read before any sandbox starts so no Ticket runs twice. An Escalation, an opened PR or a release (a Max limit hit, a broken image) ends it.
 _Avoid_: lock, lease
+
+**Limit wait**:
+The state of a host after a Claude Max limit hit: it claims nothing until the limit's reset, and the Ticket whose run hit it is released, never escalated. Kept on the host, so a restart remembers it.
+_Avoid_: pause (that is a repo's **Pause**), backoff
 
 **Runner**:
 Depot's one door to waystation and to git on the host: it runs an agent in a sandbox and pushes the result.

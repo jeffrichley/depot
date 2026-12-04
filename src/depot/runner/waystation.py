@@ -26,6 +26,7 @@ from waystation.agents.protocol import AgentLine, AgentProvider
 from depot import image as sandbox_image
 from depot.forge.base import Token
 from depot.image import Image
+from depot.limits import LimitWatch
 from depot.runner import hostgit
 from depot.runner.base import (
     REQUIRED_PLUGIN,
@@ -122,6 +123,7 @@ class WaystationRunner:
         clone = hostgit.ensure_clone(self._root, request.repo)
         base = hostgit.fetch_default_branch(clone, request.fetch_url)
         leftovers: list[str] = []
+        limit_watch = LimitWatch()
 
         def on_start(ctx: RunContext) -> None:
             request.on_start(RunStarted(run_id=ctx.run_id, image=image))
@@ -137,6 +139,7 @@ class WaystationRunner:
                 )
 
         def skill_check(_ctx: RunContext, line: AgentLine) -> None:
+            limit_watch.see(line.raw)
             problem = check_init_line(line.raw)
             if problem is not None:
                 raise ImageBrokenError(problem)
@@ -174,7 +177,11 @@ class WaystationRunner:
             result = asyncio.run(spec.perform())
         except PreflightError as error:
             raise RunnerError(f"preflight failed: {error}") from error
-        return ImplementReport(result=result, leftovers=tuple(leftovers))
+        return ImplementReport(
+            result=result,
+            leftovers=tuple(leftovers),
+            limit_message=limit_watch.message,
+        )
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
         """Push the run's preserved branch from the host clone, then drop it."""

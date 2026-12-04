@@ -7,7 +7,9 @@ opens fails closed (T2, `needs-jeff`); that is the Forge's `open_pr` postconditi
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -37,6 +39,8 @@ from depot.forge.base import (
     Scope,
     TicketState,
 )
+from depot.hoststate import HostState, LimitWait
+from depot.limits import LimitHit, find_limit_hit
 from depot.runner.base import (
     ImageBrokenError,
     ImplementOutcome,
@@ -66,6 +70,8 @@ class Outcome(StrEnum):
 
     PR_OPENED = "pr_opened"
     ESCALATED = "escalated"
+    # The claim was given back, not escalated: a Max limit hit or a broken image.
+    RELEASED = "released"
 
 
 @dataclass(frozen=True)
@@ -160,10 +166,35 @@ def _repo_config(forge: Forge, repo: str) -> RepoConfig:
     return parse_repo_config(text, f"{repo} depot.toml")
 
 
-def _guard(
-    host: HostConfig, forge: Forge, repo: str, number: int, *, force: bool
+def claiming_stopped(
+    forge: Forge, host_state: HostState, host_name: str, now: datetime
+) -> str | None:
+    """Why this host claims nothing right now, or None when it may.
+
+    Two reasons: a Limit wait after a Max limit hit (until its reset), and an open
+    "image broken on <host>" issue (until Jeff closes it).
+    """
+    if (wait := host_state.limit_wait(now)) is not None:
+        return (
+            f"claiming is paused until {wait.until:%Y-%m-%d %H:%M} UTC: {wait.message}"
+        )
+    if (issue := forge.image_broken_issue(host_name)) is not None:
+        return f"claiming is stopped on {host_name}: image broken, see {issue}"
+    return None
+
+
+def _guard(  # noqa: PLR0913 - what every refusal needs to look at
+    host: HostConfig,
+    forge: Forge,
+    repo: str,
+    number: int,
+    *,
+    force: bool,
+    stopped: str | None,
 ) -> None:
-    """Refuse before anything is claimed: the repo, the Ticket's state, slots."""
+    """Refuse before anything is claimed: the host, the repo, the Ticket's state, slots."""
+    if stopped is not None:
+        raise RunRefusedError(stopped)
     if repo not in host.repos:
         raise RunRefusedError(f"{repo} is not on the Watch list")
     ticket = forge.get_ticket(repo, number)
@@ -188,17 +219,21 @@ def run_ticket(  # noqa: PLR0913 - the injected pieces of one run
     repo: str,
     number: int,
     host_name: str,
+    host_state: HostState,
+    clock: Callable[[], datetime],
     force: bool = False,
 ) -> RunReport:
     """Take one Ticket to an open PR, or escalate it.
 
     Raises:
-        RunRefusedError: Not run, and not touched: unwatched repo, Ticket already claimed or
+        RunRefusedError: Not run, and not touched: claiming stopped on this host (a
+            Limit wait or a broken image), unwatched repo, Ticket already claimed or
             with an open PR, no free slot, nothing to run on, or someone else won the
             claim.
         ConfigError: The repo's `depot.toml` is invalid.
     """
-    _guard(host, forge, repo, number, force=force)
+    stopped = claiming_stopped(forge, host_state, host_name, clock())
+    _guard(host, forge, repo, number, force=force, stopped=stopped)
     config = _repo_config(forge, repo)
     ticket = forge.get_ticket(repo, number)
 
@@ -234,7 +269,10 @@ def run_ticket(  # noqa: PLR0913 - the injected pieces of one run
         report = runner.implement(request)
     except RunnerError as error:
         raise RunRefusedError(str(error)) from error
-    return _Attempt(forge, runner, repo, number, ticket.title).settle(report)
+    attempt = _Attempt(
+        forge, runner, repo, number, ticket.title, host_name, host_state, clock
+    )
+    return attempt.settle(report)
 
 
 @dataclass(frozen=True)
@@ -246,10 +284,18 @@ class _Attempt:
     repo: str
     number: int
     ticket_title: str
+    host_name: str
+    host_state: HostState
+    clock: Callable[[], datetime]
 
     def escalate(self, reason: str, run_id: str) -> RunReport:
         self.forge.escalate_ticket(self.repo, self.number, reason)
         return RunReport(Outcome.ESCALATED, reason, run_id=run_id)
+
+    def release(self, reason: str, run_id: str) -> RunReport:
+        """Give the claim back without escalating: the Ticket is in line again."""
+        self.forge.release_ticket(self.repo, self.number, reason)
+        return RunReport(Outcome.RELEASED, reason, run_id=run_id)
 
     def push(self, run_id: str) -> None:
         branch = self.forge.attempt_branch(self.number, run_id)
@@ -262,7 +308,7 @@ class _Attempt:
         run_id = result.run_id
         match result:
             case RunFailed():
-                return self._failed(result)
+                return self._failed(result, report.limit_message)
             case RunConflicted(preserved=preserved):
                 return self.escalate(
                     "the run's landing conflicted, which should be impossible (a "
@@ -280,15 +326,31 @@ class _Attempt:
                 return self._open_pr(report, result)
         raise AssertionError("unreachable")  # pragma: no cover
 
-    def _failed(self, result: RunFailed) -> RunReport:
+    def _limit_hit(self, failure: Failure, seen: str | None) -> LimitHit | None:
+        """A limit hit the output hook saw, else one in the agent's failure tails."""
+        if seen is None and not isinstance(failure, AgentExited | OutcomeMissing):
+            return None
+        return find_limit_hit(seen or describe_failure(failure), self.clock())
+
+    def _failed(self, result: RunFailed, limit_message: str | None) -> RunReport:
         run_id, failure = result.run_id, result.failure
+        if (hit := self._limit_hit(failure, limit_message)) is not None:
+            self.host_state.start_limit_wait(LimitWait(hit.resumes_at, hit.message))
+            return self.release(
+                f"hit the Claude Max limit ({hit.kind}), so Depot waits until "
+                f"{hit.resumes_at:%Y-%m-%d %H:%M} UTC before claiming again",
+                run_id,
+            )
         if isinstance(failure, HookRaised):
             match failure.exception:
                 case AlreadyClaimedError() as lost:
                     raise RunRefusedError(str(lost)) from lost
                 case ImageBrokenError() as broken:
-                    return self.escalate(
-                        f"the sandbox image is broken: {broken}", run_id
+                    issue = self.forge.report_image_broken(self.host_name, str(broken))
+                    return self.release(
+                        f"the sandbox image is broken on {self.host_name} ({broken}); "
+                        f"Depot stopped claiming there: {issue}",
+                        run_id,
                     )
                 case SetupFailedError() as failed:
                     return self.escalate(f"setup failed: {failed}", run_id)

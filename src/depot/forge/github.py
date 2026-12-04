@@ -18,6 +18,7 @@ import jwt
 
 from depot.config import Credentials
 from depot.forge.base import (
+    DEPOT_REPO,
     TOKEN_MIN_REMAINING_SECONDS,
     AlreadyClaimedError,
     AppNotInstalledError,
@@ -152,6 +153,7 @@ END_MARK = "<!-- depot:end -->"
 LABEL_IN_REVIEW = "depot:in-review"
 LABEL_NEEDS_JEFF = "depot:needs-jeff"
 LABEL_T2 = "depot:t2"
+LABEL_IMAGE_BROKEN = "depot:image-broken"
 
 
 class GitHubForge:
@@ -477,7 +479,9 @@ class GitHubForge:
         """`depot/<n>-<run_id>`."""
         return f"depot/{number}-{run_id}"
 
-    def _end_attempt(self, repo: str, number: int, label: str, comment: str) -> None:
+    def _end_attempt(
+        self, repo: str, number: int, label: str | None, comment: str
+    ) -> None:
         self._call(
             "DELETE",
             repo,
@@ -485,13 +489,14 @@ class GitHubForge:
             f"unlabel {repo}#{number}",
             ok_statuses=(404,),
         )
-        self._call(
-            "POST",
-            repo,
-            f"/issues/{number}/labels",
-            f"label {repo}#{number}",
-            json={"labels": [label]},
-        )
+        if label is not None:
+            self._call(
+                "POST",
+                repo,
+                f"/issues/{number}/labels",
+                f"label {repo}#{number}",
+                json={"labels": [label]},
+            )
         self._call(
             "POST",
             repo,
@@ -541,6 +546,55 @@ class GitHubForge:
             LABEL_NEEDS_JEFF,
             f"@{repo.partition('/')[0]} needs you:\n\n{reason}",
         )
+
+    # --- Run failure handling (ticket #28) -----------------------------------------
+
+    def release_ticket(self, repo: str, number: int, reason: str) -> None:
+        """Drop the running label and say why; no needs-jeff, so it is back in line."""
+        self._end_attempt(repo, number, None, reason)
+
+    @staticmethod
+    def _image_broken_title(host: str) -> str:
+        return f"image broken on {host}"
+
+    def image_broken_issue(self, host: str) -> str | None:
+        """The open issue titled for `host` among those labelled image-broken."""
+        title = self._image_broken_title(host)
+        page = 1
+        while True:
+            batch: list[dict[str, Any]] = self._call(
+                "GET",
+                DEPOT_REPO,
+                f"/issues?state=open&labels={LABEL_IMAGE_BROKEN}"
+                f"&per_page={PAGE}&page={page}",
+                f"list image-broken issues on {DEPOT_REPO}",
+            ).json()
+            for issue in batch:
+                if issue["title"] == title and "pull_request" not in issue:
+                    return str(issue["html_url"])
+            if len(batch) < PAGE:
+                return None
+            page += 1
+
+    def report_image_broken(self, host: str, detail: str) -> str:
+        """Open the host's issue, labelled needs-jeff, unless one is open already."""
+        if (open_issue := self.image_broken_issue(host)) is not None:
+            return open_issue
+        created = self._call(
+            "POST",
+            DEPOT_REPO,
+            "/issues",
+            f"open an issue on {DEPOT_REPO}",
+            json={
+                "title": self._image_broken_title(host),
+                "body": f"{COMMENT_MARK}\n@{DEPOT_REPO.partition('/')[0]} Depot has "
+                f"stopped claiming Tickets on `{host}` because its sandbox image is "
+                f"broken:\n\n{detail}\n\nRebuild the image, then close this issue "
+                "to resume claiming.",
+                "labels": [LABEL_IMAGE_BROKEN, LABEL_NEEDS_JEFF],
+            },
+        ).json()
+        return str(created["html_url"])
 
     # --- Gate soundness (ticket #25) ---------------------------------------------
 

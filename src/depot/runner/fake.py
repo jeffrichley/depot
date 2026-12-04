@@ -126,6 +126,21 @@ class FakeRunner:
 
         self._script.append(build)
 
+    def script_limit_hit(self, message: str, *, seen_in_output: bool = True) -> None:
+        """The next run dies on a Max limit hit, `message` being what Claude printed.
+
+        By default the runner's output hook saw it; with `seen_in_output=False` only the
+        failure's stdout tail holds it, as when the hook missed the line.
+        """
+        tail = message if not seen_in_output else "earlier output"
+        failure = AgentExited(exit_code=1, stdout_tail=tail, stderr_tail="")
+        seen = message if seen_in_output else None
+        self._script.append(
+            lambda run_id: ImplementReport(
+                result=_failed(run_id, "agent", failure), limit_message=seen
+            )
+        )
+
     def script_image_broken(self) -> None:
         """The next run's init line lacks the plugin: the skill check aborts it."""
         self.script_failure(

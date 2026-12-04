@@ -38,6 +38,9 @@ class World:
     bad_gate_repo: str | None  # App installed, Gate config unsound
     new_ticket: Callable[[], int] | None = None  # dispatch: a fresh unclaimed Ticket
     new_branch: Callable[[int], str] | None = None  # dispatch: a pushed Ticket branch
+    # Run failure handling: what Jeff does by hand on GitHub.
+    close_issue: Callable[[str], None] | None = None  # close an issue by its URL
+    clear_escalation: Callable[[int], None] | None = None  # remove needs-jeff
 
 
 def fake_world(clock: Callable[[], datetime]) -> World:
@@ -61,6 +64,10 @@ def fake_world(clock: Callable[[], datetime]) -> World:
         bad_gate_repo="jeffrichley/bad-gate",
         new_ticket=new_ticket,
         new_branch=lambda number: f"depot/{number}-{next(counter):08d}",
+        close_issue=forge.close_issue,
+        clear_escalation=lambda number: forge.remove_needs_jeff(
+            "jeffrichley/ok", number
+        ),
     )
 
 
@@ -100,6 +107,26 @@ def github_new_branch(forge: GitHubForge, repo: str, number: int) -> str:
     return branch
 
 
+def github_close_issue(forge: GitHubForge, url: str) -> None:
+    """Close the issue at `url` as Jeff would (live leg only)."""
+    repo, number = url.removeprefix("https://github.com/").split("/issues/")
+    forge._request(  # noqa: SLF001 - test helper beside the adapter
+        "PATCH",
+        f"/repos/{repo}/issues/{number}",
+        forge.write_token(repo).value,
+        json={"state": "closed"},
+    ).raise_for_status()
+
+
+def github_clear_escalation(forge: GitHubForge, repo: str, number: int) -> None:
+    """Remove `depot:needs-jeff` from a Ticket as Jeff would (live leg only)."""
+    forge._request(  # noqa: SLF001
+        "DELETE",
+        f"/repos/{repo}/issues/{number}/labels/depot%3Aneeds-jeff",
+        forge.write_token(repo).value,
+    ).raise_for_status()
+
+
 def github_world(clock: Callable[[], datetime]) -> World:
     if os.environ.get("DEPOT_CONTRACT") != "1":
         pytest.skip("GitHub leg runs under `just contract` only")
@@ -113,6 +140,8 @@ def github_world(clock: Callable[[], datetime]) -> World:
         bad_gate_repo=os.environ.get("DEPOT_CONTRACT_BAD_GATE_REPO"),
         new_ticket=lambda: github_new_ticket(forge, repo),
         new_branch=lambda number: github_new_branch(forge, repo, number),
+        close_issue=lambda url: github_close_issue(forge, url),
+        clear_escalation=lambda number: github_clear_escalation(forge, repo, number),
     )
 
 
@@ -293,3 +322,48 @@ def test_listed_tickets_carry_facts_but_no_depot_state_label(world: World) -> No
 def test_running_count_is_never_negative(world: World) -> None:
     """The number of Tickets Depot is running is a count."""
     assert world.forge.count_running(world.repo) >= 0
+
+
+# --- Run failure handling (ticket #28) -----------------------------------------------
+
+
+def test_releasing_a_ticket_unclaims_it_without_escalating(world: World) -> None:
+    """A released Ticket is back in line: not running, not needs-jeff."""
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+
+    world.forge.release_ticket(world.repo, number, "hit the limit")
+
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.UNCLAIMED
+    world.forge.claim_ticket(world.repo, number, sample_claim(run_id="ffff6666"))
+
+
+def test_one_image_broken_issue_per_host_until_it_is_closed(world: World) -> None:
+    """A repeat report returns the open issue; closing it ends the stop."""
+    if world.close_issue is None:
+        pytest.skip("this world cannot close issues")
+    host = f"contract-{os.urandom(3).hex()}"
+    assert world.forge.image_broken_issue(host) is None
+
+    first = world.forge.report_image_broken(host, "init line lacks the plugin")
+    again = world.forge.report_image_broken(host, "init line lacks the plugin")
+
+    assert first == again
+    assert world.forge.image_broken_issue(host) == first
+    world.close_issue(first)
+    assert world.forge.image_broken_issue(host) is None
+
+
+def test_clearing_needs_jeff_puts_an_escalated_ticket_back_in_line(
+    world: World,
+) -> None:
+    """Jeff removing the escalation label makes the Ticket claimable again."""
+    if world.clear_escalation is None:
+        pytest.skip("this world cannot act as Jeff")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    world.forge.escalate_ticket(world.repo, number, "the agent gave up")
+
+    world.clear_escalation(number)
+
+    assert world.forge.get_ticket(world.repo, number).state is TicketState.UNCLAIMED

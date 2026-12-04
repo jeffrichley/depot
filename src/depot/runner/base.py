@@ -73,10 +73,15 @@ class ImplementRequest:
 
 @dataclass(frozen=True)
 class ImplementReport:
-    """The run's result plus what Depot's hooks saw: paths left uncommitted."""
+    """The run's result plus what Depot's hooks saw.
+
+    `leftovers` are paths left uncommitted. `limit_message` is a Max limit-hit message
+    seen in the agent's raw output, kept because waystation's failure tails are short.
+    """
 
     result: RunResult[ImplementOutcome]
     leftovers: tuple[str, ...] = ()
+    limit_message: str | None = None
 
 
 class Runner(Protocol):

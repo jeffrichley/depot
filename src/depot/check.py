@@ -4,13 +4,16 @@ This slice covers host config, each repo's App installation and tokens, `depot.t
 and Gate config. Docker and the image smoke check arrive with the image manager.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel
 
 from depot.config import ConfigError, HostConfig, parse_repo_config
 from depot.forge.base import AppNotInstalledError, Forge, ForgeError
+from depot.hoststate import HostState
 from depot.runner.base import Runner
 
 
@@ -39,6 +42,9 @@ class Services:
     # `depot run` (ticket #27): the real Runner and hostname unless a test injects them.
     runner: Runner | None = None
     host_name: str | None = None
+    # Run failure handling (ticket #28): the host's memory and its clock, else the real ones.
+    host_state: HostState | None = None
+    clock: Callable[[], datetime] | None = None
 
 
 def exit_code(results: list[CheckResult]) -> int:

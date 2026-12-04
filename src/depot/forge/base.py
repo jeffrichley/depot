@@ -16,6 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field
 # Installation tokens are cached only while this many seconds remain on them.
 TOKEN_MIN_REMAINING_SECONDS = 600
 
+# Depot's own repo: where run-failure issues such as "image broken on <host>" go.
+DEPOT_REPO = "jeffrichley/depot"
+
 
 class ForgeError(Exception):
     """A Forge verb could not do what it was asked."""
@@ -281,4 +284,25 @@ class Forge(Protocol):
 
     def count_running(self, repo: str) -> int:
         """How many Tickets in `repo` Depot is running right now."""
+        ...
+
+    # --- Run failure handling (ticket #28) ---
+
+    def release_ticket(self, repo: str, number: int, reason: str) -> None:
+        """End the attempt on a Ticket without escalating: it is unclaimed again.
+
+        For a failure that is not the Ticket's fault (a Max limit hit, a broken image).
+        """
+        ...
+
+    def report_image_broken(self, host: str, detail: str) -> str:
+        """Open the one "image broken on `host`" issue in Depot's own repo; return its URL.
+
+        Postcondition: a host has at most one open such issue, however often this is
+        called; a repeat call returns the open one. The issue is an Escalation.
+        """
+        ...
+
+    def image_broken_issue(self, host: str) -> str | None:
+        """The URL of `host`'s open "image broken" issue, or None once it is closed."""
         ...

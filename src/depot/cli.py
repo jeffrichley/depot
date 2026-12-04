@@ -24,6 +24,7 @@ from depot.config import (
 from depot.dispatch import Outcome, RunRefusedError, run_ticket
 from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
+from depot.hoststate import FileHostState
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
 
@@ -54,13 +55,15 @@ def main(
     """Depot: GitHub issues in, agent-built PRs out."""
 
 
+def _real_clock() -> datetime:
+    return datetime.now(UTC)  # noqa: TID251 - the one place the real clock is wired in
+
+
 def _services(ctx: typer.Context) -> Services:
     """The injected services, else the real ones built from the environment."""
     if isinstance(ctx.obj, Services):
         return ctx.obj
-    # The one place the real clock is wired in; everything else takes it injected.
-    clock = lambda: datetime.now(UTC)  # noqa: E731, TID251
-    return Services(forge=GitHubForge(Credentials.from_env(), clock))
+    return Services(forge=GitHubForge(Credentials.from_env(), _real_clock))
 
 
 @app.command()
@@ -225,7 +228,7 @@ def run(
 ) -> None:
     """Take one Ticket to an open PR, in the foreground.
 
-    Exit 0 when a PR is open, 1 when Depot refused or escalated the Ticket, 2 when
+    Exit 0 when a PR is open, 1 when Depot refused, escalated or released the Ticket, 2 when
     a config is invalid.
     """
     matched = TICKET_PATTERN.match(ticket)
@@ -243,6 +246,8 @@ def run(
             repo=repo,
             number=number,
             host_name=services.host_name or socket.gethostname(),
+            host_state=services.host_state or FileHostState(),
+            clock=services.clock or _real_clock,
             force=force,
         )
     except ConfigError as error:
@@ -254,5 +259,8 @@ def run(
     if report.outcome is Outcome.PR_OPENED:
         typer.echo(report.detail)
         return
+    if report.outcome is Outcome.RELEASED:
+        typer.echo(f"released {repo}#{number}: {report.detail}", err=True)
+        raise typer.Exit(1)
     typer.echo(f"escalated {repo}#{number}: {report.detail}", err=True)
     raise typer.Exit(1)
