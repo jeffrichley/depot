@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from depot.config import ConfigError, HostConfig, parse_repo_config
 from depot.forge.base import AppNotInstalledError, Forge, ForgeError
+from depot.runner.base import Runner
 
 
 class Status(StrEnum):
@@ -35,6 +36,9 @@ class Services:
     """What a command needs from the outside; tests inject a FakeForge."""
 
     forge: Forge
+    # `depot run` (ticket #27): the real Runner and hostname unless a test injects them.
+    runner: Runner | None = None
+    host_name: str | None = None
 
 
 def exit_code(results: list[CheckResult]) -> int:

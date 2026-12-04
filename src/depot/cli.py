@@ -1,6 +1,8 @@
 """The `depot` command line, always run as `uv run depot <cmd>`."""
 
 import json
+import re
+import socket
 from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -19,7 +21,10 @@ from depot.config import (
     load_host_config,
     resolve_config_path,
 )
+from depot.dispatch import Outcome, RunRefusedError, run_ticket
+from depot.forge.base import AppNotInstalledError, ForgeError
 from depot.forge.github import GitHubForge
+from depot.runner.waystation import WaystationRunner
 
 INVALID_EXIT = 2  # exit code for an invalid config, per the 0/1/2 convention
 
@@ -157,3 +162,55 @@ def image_list(
             image.tag, image.claude_code_version, image.plugin_version, image.created
         )
     Console().print(table)
+
+
+# --- depot run (ticket #27) -------------------------------------------------------------
+
+TICKET_PATTERN = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)$")
+
+
+@app.command()
+def run(
+    ctx: typer.Context,
+    ticket: Annotated[str, typer.Argument(help="The Ticket, as owner/repo#number.")],
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Run even when every slot is taken.")
+    ] = False,
+) -> None:
+    """Take one Ticket to an open PR, in the foreground.
+
+    Exit 0 when a PR is open, 1 when Depot refused or escalated the Ticket, 2 when
+    a config is invalid.
+    """
+    matched = TICKET_PATTERN.match(ticket)
+    if matched is None:
+        typer.echo(f"error: {ticket!r} is not owner/repo#number", err=True)
+        raise typer.Exit(INVALID_EXIT)
+    repo, number = matched.group(1), int(matched.group(2))
+    try:
+        host = load_host_config(resolve_config_path(config))
+        services = _services(ctx)
+        report = run_ticket(
+            host=host,
+            forge=services.forge,
+            runner=services.runner or WaystationRunner(),
+            repo=repo,
+            number=number,
+            host_name=services.host_name or socket.gethostname(),
+            force=force,
+        )
+    except ConfigError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+    except (RunRefusedError, AppNotInstalledError, ForgeError) as error:
+        typer.echo(f"refused: {error}", err=True)
+        raise typer.Exit(1) from error
+    if report.outcome is Outcome.PR_OPENED:
+        typer.echo(report.detail)
+        return
+    typer.echo(f"escalated {repo}#{number}: {report.detail}", err=True)
+    raise typer.Exit(1)
