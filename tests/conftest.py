@@ -2,7 +2,9 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -69,3 +71,9 @@ def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
     monkeypatch.setenv("DOCKER_HOST", "unix:///fake")
     assert shutil.which("docker") == str(script)
     return FakeDocker(state=state, depot_state=depot_state)
+
+
+@pytest.fixture
+def clock() -> Callable[[], datetime]:
+    """A frozen clock, injected wherever time matters."""
+    return lambda: datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
