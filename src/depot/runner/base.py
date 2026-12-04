@@ -49,6 +49,14 @@ class SetupFailedError(Exception):
 
 
 @dataclass(frozen=True)
+class SeriesChanges:
+    """What a run's preserved series changed: the paths, and the series as one patch."""
+
+    paths: tuple[str, ...]
+    patch: str
+
+
+@dataclass(frozen=True)
 class RunStarted:
     """Handed to `ImplementRequest.on_start` as the run begins, before any sandbox."""
 
@@ -175,6 +183,14 @@ class Runner(Protocol):
 
         Raises:
             RunnerError: The push failed.
+        """
+        ...
+
+    def series_changes(self, repo: str, run_id: str, base_sha: str) -> SeriesChanges:
+        """Read what the run's preserved series changed since `base_sha`.
+
+        Raises:
+            RunnerError: The series could not be read.
         """
         ...
 

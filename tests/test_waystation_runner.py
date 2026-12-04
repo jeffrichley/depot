@@ -5,10 +5,14 @@ clone, the fetch, the hooks, the preserved branch and the push are the real thin
 local folder plays the GitHub remote.
 """
 
+import contextlib
+import http.server
 import json
 import os
 import subprocess
 import tempfile
+import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -590,3 +594,76 @@ def test_a_pr_that_moved_since_it_was_read_is_never_resolved(
         runner.resolve(resolve_request(remote, "0" * 40, started))
 
     assert started == []
+
+
+def test_the_series_changes_name_the_paths_and_carry_the_patch(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A real preserved series reads back its paths (spaces included) and a mailbox patch."""
+    agent = ScriptedAgent(
+        lines=[json.dumps(GOOD_INIT)],
+        commits=[
+            ScriptedCommit("ci: a", {".github/workflows/ci.yml": "on: push\n"}),
+            ScriptedCommit("feat: b", {"my file.txt": "1"}),
+        ],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+    result = runner.implement(request(remote, [])).result
+    assert isinstance(result, RunSucceeded)
+    assert result.base_sha is not None
+
+    changes = runner.series_changes("o/r", result.run_id, result.base_sha)
+
+    assert set(changes.paths) == {".github/workflows/ci.yml", "my file.txt"}
+    assert "+on: push" in changes.patch
+
+
+def test_a_push_ignores_the_hosts_global_credential_helpers(
+    tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A global helper (the host's may point at a missing binary) is never consulted."""
+    log = tmp_path / "helper.log"
+    helper = tmp_path / "helper.sh"
+    helper.write_text(f'#!/bin/sh\necho "$1" >> {log}\n')
+    helper.chmod(0o755)
+    global_config = tmp_path / "gitconfig"
+    global_config.write_text(f"[credential]\n\thelper = {helper}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    runner = make_runner(
+        tmp_path,
+        ScriptedAgent(commits=[ScriptedCommit("feat: a", {"a": "1"})], outcome=OUTCOME),
+    )
+    result = runner.implement(request(remote, [])).result
+    assert isinstance(result, RunSucceeded)
+
+    with _refusing_server() as url, pytest.raises(RunnerError):
+        runner.push("o/r", result.run_id, url, "depot/5-abc")
+
+    assert not log.exists()
+
+
+@contextlib.contextmanager
+def _refusing_server() -> Iterator[str]:
+    """An HTTP server that answers every request 401, as GitHub does a bad token."""
+
+    class Refuse(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - the stdlib's hook name
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="x"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_POST = do_GET  # noqa: N815 - the same refusal for every verb
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Refuse)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://x-access-token:SECRET@127.0.0.1:{server.server_port}/o/r.git"
+    finally:
+        server.shutdown()
+        server.server_close()

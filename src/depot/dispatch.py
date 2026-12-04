@@ -65,6 +65,9 @@ TITLE_PATTERN = re.compile(
 )
 TITLE_MAX = 100
 TAIL_MAX = 1500
+# Paths Depot's App may not push, and how much patch fits in one escalation comment.
+CI_PREFIX = ".github/workflows/"
+PATCH_MAX = 50_000
 
 
 class RunRefusedError(Exception):
@@ -423,11 +426,39 @@ class _Attempt:
             return f"{result.preserved} in the host clone (pushing it failed: {error})"
         return f"`{self.forge.attempt_branch(self.number, result.run_id)}`"
 
+    def _ci_escalation(self, result: RunSucceeded[ImplementOutcome]) -> str | None:
+        """The reason to escalate instead of pushing, when the series edits CI.
+
+        Depot's App has no `workflows` permission, on purpose: an agent must not edit CI
+        to make itself pass. So such a series is never pushed; Jeff gets the files and
+        the patch to apply by hand.
+        """
+        base = result.base_sha
+        if base is None:
+            return None
+        changes = self.runner.series_changes(self.repo, result.run_id, base)
+        ci = [p for p in changes.paths if p.startswith(CI_PREFIX)]
+        if not ci:
+            return None
+        patch = changes.patch
+        cut = ""
+        if len(patch) > PATCH_MAX:
+            patch, cut = patch[:PATCH_MAX], "\n(truncated)"
+        files = ", ".join(f"`{p}`" for p in ci)
+        return (
+            f"This change touches CI ({files}), which Depot's App may not push; apply "
+            f"the patch by hand. The full series is on `{result.preserved}` in the "
+            f"host clone.\n\n<details><summary>patch</summary>\n\n```diff\n{patch}"
+            f"{cut}\n```\n\n</details>"
+        )
+
     def _open_pr(
         self, report: ImplementReport, result: RunSucceeded[ImplementOutcome]
     ) -> RunReport:
         branch = self.forge.attempt_branch(self.number, result.run_id)
         try:
+            if (reason := self._ci_escalation(result)) is not None:
+                return self.escalate(reason, result.run_id)
             self.push(result.run_id)
             pr = self.forge.open_pr(
                 self.repo,

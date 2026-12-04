@@ -23,7 +23,9 @@ def scrub(text: str) -> str:
 
 def _git(clone: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", "-C", str(clone), *args],
+        # An empty `credential.helper` clears every inherited helper: the host's global
+        # config may name one that is missing or wrong, and each URL carries its token.
+        ["git", "-C", str(clone), "-c", "credential.helper=", *args],
         capture_output=True,
         text=True,
         check=False,
@@ -63,6 +65,14 @@ def push_run(clone: Path, url: str, run_id: str, branch: str) -> None:
     local = f"waystation/{run_id}"
     _git(clone, "push", "--quiet", url, f"refs/heads/{local}:refs/heads/{branch}")
     _git(clone, "branch", "-D", local)
+
+
+def series_changes(clone: Path, run_id: str, base_sha: str) -> tuple[list[str], str]:
+    """The paths `waystation/<run_id>` changed since `base_sha`, and its mailbox patch."""
+    span = f"{base_sha}..refs/heads/waystation/{run_id}"
+    paths = _git(clone, "diff", "--name-only", "-z", span).split("\0")
+    patch = _git(clone, "format-patch", "--stdout", span)
+    return [path for path in paths if path], patch
 
 
 def fetch_pull_head(clone: Path, url: str, number: int, sha: str) -> None:
