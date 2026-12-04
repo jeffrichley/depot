@@ -20,11 +20,12 @@ import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import Protocol, Self
 
+from depot import image as sandbox_image
 from depot.config import ConfigError, HostConfig
 from depot.dispatch import RunRefusedError, claiming_stopped, run_ticket
 from depot.forge.base import (
@@ -383,3 +384,75 @@ class Daemon:
             log.exception("run of %s#%s crashed", repo, number)
         else:
             log.info("%s#%s: %s: %s", repo, number, report.outcome.value, report.detail)
+
+
+# --- The image refresh step (ticket #40) -----------------------------------------------
+
+
+class ImageRefresh:
+    """A poll step: once a day, build a newer sandbox image off the run path.
+
+    It asks for the newest Claude Code and Pocock plugin; when either is newer than the
+    newest image on this host, the build and its smoke check run on a background thread,
+    so polls and runs carry on. The new image takes its tag only after the smoke check
+    passes (see `image.build_image`), so new claims switch over then and not before; runs
+    already going finish on the image they started with. A failed build or check keeps the
+    old image and logs, with no Escalation. `image_pin` in the host config turns it off.
+    """
+
+    def __init__(
+        self,
+        *,
+        every: timedelta = timedelta(days=1),
+        spawn: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        """Set how often to look, and how to run the build (a thread unless injected)."""
+        self._every = every
+        self._spawn = spawn or self._start_thread
+        self._last_checked: datetime | None = None
+        self._busy = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def __call__(self, ctx: PollContext) -> None:
+        """Start a refresh when one is due and none is running."""
+        if ctx.host.image_pin is not None:
+            return
+        now = ctx.clock()
+        due = self._last_checked is None or now - self._last_checked >= self._every
+        if not due or not self._busy.acquire(blocking=False):
+            return
+        self._last_checked = now
+        self._spawn(self._refresh)
+
+    def join(self) -> None:
+        """Block until a refresh started on a thread has finished."""
+        if self._thread is not None:
+            self._thread.join()
+
+    def _start_thread(self, job: Callable[[], None]) -> None:
+        self._thread = threading.Thread(target=job, name="depot-image", daemon=True)
+        self._thread.start()
+
+    def _refresh(self) -> None:
+        try:
+            sandbox_image.prepare_docker_env()
+            claude = sandbox_image.latest_claude_code_version()
+            plugin = sandbox_image.latest_plugin_version()
+            images = sandbox_image.list_images()
+            if images and (images[0].claude_code_version, images[0].plugin_version) == (
+                claude,
+                plugin,
+            ):
+                log.info("sandbox image is current (Claude Code %s)", claude)
+                return
+            log.info(
+                "newer Claude Code or plugin found (%s, %s): building a new image",
+                claude,
+                plugin,
+            )
+            result = sandbox_image.build_image(claude, plugin)
+            log.info("new claims use sandbox image %s", result.image.tag)
+        except Exception:
+            log.exception("image refresh failed; keeping the current sandbox image")
+        finally:
+            self._busy.release()

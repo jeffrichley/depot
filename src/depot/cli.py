@@ -33,10 +33,13 @@ from depot.forge.github import GitHubForge
 from depot.hoststate import FileHostState, HostState
 from depot.runner.waystation import WaystationRunner
 from depot.selector import build_plan
+from depot.upgrade import UpgradeError, upgrade_host
 from depot.watch import (
     AlreadyWatchingError,
     Daemon,
     HostLock,
+    ImageRefresh,
+    PollStep,
     TimerWake,
     Wake,
     default_lock_path,
@@ -341,6 +344,7 @@ def watch(
                 executor=services.executor,
                 wake=wake,
             )
+            daemon.steps.extend(_poll_steps(services))
             stop = threading.Event()
             interval = _interval_reader(path)
             try:
@@ -398,6 +402,13 @@ def _start_webhook(  # noqa: PLR0913 - the pieces the receiver wires to
         )
 
 
+def _poll_steps(services: Services) -> list[PollStep]:
+    """The steps that follow the claim step, one line each as tickets add them."""
+    return [
+        services.image_refresh or ImageRefresh(),  # ticket #40
+    ]
+
+
 def _interval_reader(path: Path) -> Callable[[], float]:
     """The current `poll_interval`, re-read each time; the last good one if unreadable."""
     last = 60.0
@@ -409,3 +420,42 @@ def _interval_reader(path: Path) -> Callable[[], float]:
         return last
 
     return read
+
+
+# --- depot upgrade (ticket #40) ---------------------------------------------------------
+
+
+@app.command()
+def upgrade(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", envvar="DEPOT_CONFIG", help="The host config file."),
+    ] = None,
+) -> None:
+    """Upgrade Depot, rebuild the sandbox image and restart the daemon.
+
+    Runs `uv tool upgrade depot-factory`, then `depot image build` from the new version,
+    then restarts the daemon through its systemd user unit or launchd agent. With neither
+    installed it says to restart `depot watch` yourself. Exit 0 on success, 1 when a step
+    fails (the daemon is left running), 2 when the host config is invalid.
+    """
+    services = ctx.obj if isinstance(ctx.obj, Services) else None
+    try:
+        host = load_host_config(resolve_config_path(config))
+        result = upgrade_host(
+            pin=host.image_pin,
+            run=services.run_command if services else None,
+            os_name=services.os_name if services else None,
+        )
+    except ConfigError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(INVALID_EXIT) from error
+    except UpgradeError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(1) from error
+    typer.echo("upgraded depot-factory and rebuilt the sandbox image")
+    if result.restarted is None:
+        typer.echo("restart `depot watch` yourself")
+    else:
+        typer.echo(f"restarted the daemon through {result.restarted}")
