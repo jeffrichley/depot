@@ -48,6 +48,17 @@ class ScriptedWake:
             self.actions.pop(0)()
 
 
+class TriggerWake(ScriptedWake):
+    """A scripted wake a webhook receiver can trigger; counts the triggers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.triggers = 0
+
+    def trigger(self) -> None:
+        self.triggers += 1
+
+
 class CrashingRunner(FakeRunner):
     """A runner whose process dies once the claim is written: the host crashed mid-run."""
 

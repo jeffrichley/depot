@@ -20,6 +20,10 @@ _Avoid_: lock, lease
 The state of a host after a Claude Max limit hit: it claims nothing until the limit's reset, and the Ticket whose run hit it is released, never escalated. Kept on the host, so a restart remembers it.
 _Avoid_: pause (that is a repo's **Pause**), backoff
 
+**Wake**:
+What `depot watch` sleeps on between polls. A signed webhook only triggers it, so a poll runs now; polling stays the fallback and GitHub the only source of truth.
+_Avoid_: push notification, event source
+
 **Runner**:
 Depot's one door to waystation and to git on the host: it runs an agent in a sandbox and pushes the result.
 _Avoid_: executor, worker
