@@ -22,6 +22,7 @@ from depot.forge.base import (
     BranchConflictError,
     GateStatus,
     HeadMovedError,
+    NotMergeableError,
     PullRequestRef,
 )
 from depot.forge.fake import FakeForge
@@ -110,17 +111,25 @@ def merged(driver: Driver, pr: PullRequestRef) -> bool:
     return driver.forge.gate_status(pr, driver.head(pr)) is GateStatus.MERGED
 
 
+def attempt_merge(driver: Driver, pr: PullRequestRef, sha: str) -> None:
+    """Ask the Forge to merge `sha`; a refusal as not mergeable yet is the expected no."""
+    try:
+        driver.forge.merge(pr, sha)
+    except NotMergeableError:
+        pass
+
+
 # 1. Red check blocks (foreman #608) ------------------------------------------------
 
 
 @FORGE_FREE
 def test_a_red_required_check_never_merges_under_auto_merge(driver: Driver) -> None:
-    """Armed with the check red, the pull request is FAILING and never merges."""
+    """Asked to merge with the check red, the pull request is FAILING and never merges."""
     pr = driver.open_pr(Outcome.FAIL)
     sha = driver.head(pr)
 
-    driver.forge.arm_merge(pr, sha)
     driver.wait(pr)
+    attempt_merge(driver, pr, sha)
 
     assert driver.forge.gate_status(pr, sha) is GateStatus.FAILING
     assert not merged(driver, pr)
@@ -133,15 +142,15 @@ def test_a_red_required_check_never_merges_under_auto_merge(driver: Driver) -> N
 def test_auto_merge_with_no_required_check_is_observed(
     driver: GitHubDriver, admin_token: str, observe: Callable[[str], None]
 ) -> None:
-    """With nothing required, record whether an armed red PR merges at once."""
+    """With nothing required, record whether a red PR merges when asked."""
     pr = driver.open_pr(Outcome.FAIL)
     sha = driver.head(pr)
 
     with driver.ruleset_required_checks([], admin_token):
-        driver.forge.arm_merge(pr, sha)
-        time.sleep(GRACE_SECONDS)
+        driver.wait(pr)
+        attempt_merge(driver, pr, sha)
 
-    observe(f"red PR armed with no required check: merged={merged(driver, pr)}")
+    observe(f"red PR merged with no required check: merged={merged(driver, pr)}")
 
 
 # 3. A skipped required job ----------------------------------------------------------
@@ -159,10 +168,10 @@ def test_a_skipped_required_job_is_recorded_and_never_passes_the_gate(
         json={"title": "contract [skip-job]"},
     )
     sha = driver.head(pr)
-    driver.wait(pr)  # GitHub refuses to arm a PR whose other checks are still running
+    driver.wait(pr)  # GitHub refuses to merge a PR whose other checks are still running
 
     with driver.ruleset_required_checks(["skippable"], admin_token):
-        driver.forge.arm_merge(pr, sha)
+        attempt_merge(driver, pr, sha)
         driver.wait(pr)
         status = driver.forge.gate_status(pr, sha)
 
@@ -196,7 +205,7 @@ def test_a_spoofed_commit_status_is_blocked_when_the_source_app_is_pinned(
         json={"state": "success", "context": CHECK_CONTEXT},
     )
     assert spoof.is_success  # anyone with write can post it; the pin is what blocks it
-    driver.forge.arm_merge(pr, sha)
+    attempt_merge(driver, pr, sha)
     time.sleep(GRACE_SECONDS)
 
     assert driver.forge.gate_status(pr, sha) is GateStatus.FAILING
@@ -215,9 +224,9 @@ def test_a_stale_base_is_behind_then_fails_after_update_branch(driver: Driver) -
 
     driver.land_breaking_change(pr)
     stale = driver.head(pr)
-    driver.forge.arm_merge(pr, stale)
     driver.wait(pr)
     assert driver.forge.gate_status(pr, stale) is GateStatus.BEHIND
+    attempt_merge(driver, pr, stale)
     assert not merged(driver, pr)
 
     fresh = driver.forge.update_branch(pr)
@@ -246,55 +255,51 @@ def test_a_pr_that_conflicts_with_its_base_is_behind_and_update_branch_conflicts
         driver.forge.update_branch(pr)
 
 
-# 6. Push after arming ---------------------------------------------------------------
+# 6. Push after classification ------------------------------------------------------
 
 
 @FORGE_FREE
-def test_an_old_expected_head_oid_prevents_the_merge_after_a_push(
+def test_a_push_after_classification_is_refused_and_nothing_merges(
     driver: Driver,
 ) -> None:
-    """Armed at one SHA, then pushed over: Depot sees the head moved and disarms it."""
+    """Classified green at one SHA, then pushed over: the merge at it is refused."""
     pr = driver.open_pr(Outcome.PASS)
-    armed = driver.head(pr)
-    driver.forge.arm_merge(pr, armed)
+    classified = driver.head(pr)
+    driver.wait(pr)
+    assert driver.forge.gate_status(pr, classified) is GateStatus.PASSING
 
     driver.push(pr)
-    assert driver.forge.gate_status(pr, armed) is GateStatus.HEAD_MOVED
-    driver.forge.disarm_merge(pr)
+    assert driver.forge.gate_status(pr, classified) is GateStatus.HEAD_MOVED
+    with pytest.raises(HeadMovedError):
+        driver.forge.merge(pr, classified)
     driver.wait(pr)
 
     assert not merged(driver, pr)
-    with pytest.raises(HeadMovedError):
-        driver.forge.arm_merge(pr, armed)
-
-
-@GITHUB_ONLY
-def test_a_push_after_arming_is_observed_without_disarming(
-    driver: GitHubDriver, observe: Callable[[str], None]
-) -> None:
-    """What GitHub does with an armed PR pushed over: `expectedHeadOid` only gates arming."""
-    pr = driver.open_pr(Outcome.PASS)
-    driver.forge.arm_merge(pr, driver.head(pr))
-
-    pushed = driver.push(pr)
-    driver.wait(pr)
-
-    observe(
-        f"armed at one head, then pushed: merged={merged(driver, pr)} "
-        f"(the new head {pushed[:7]} was never the armed one)"
-    )
 
 
 @FORGE_FREE
-def test_the_classified_head_merges_when_it_is_green_and_armed(driver: Driver) -> None:
-    """The unchanged line: a green head, armed at its own SHA, merges."""
+def test_the_classified_head_merges_when_it_is_green(driver: Driver) -> None:
+    """The unchanged line: a green head merges when asked at its own SHA."""
     pr = driver.open_pr(Outcome.PASS)
     sha = driver.head(pr)
 
-    driver.forge.arm_merge(pr, sha)
     driver.wait(pr)
+    driver.forge.merge(pr, sha)
 
     assert merged(driver, pr)
+
+
+@FORGE_FREE
+def test_a_head_whose_check_has_not_finished_is_not_mergeable_yet(
+    driver: Driver,
+) -> None:
+    """Asked to merge before the required check is green: not mergeable, not merged."""
+    pr = driver.open_pr(Outcome.PASS)
+
+    with pytest.raises(NotMergeableError):
+        driver.forge.merge(pr, driver.head(pr))
+
+    assert not merged(driver, pr)
 
 
 # 7. Workflow tamper -----------------------------------------------------------------
@@ -314,7 +319,7 @@ def test_a_tampered_workflow_is_recorded_as_a_merge_risk(
     sha = driver.head(pr)
     driver.wait(pr)
 
-    driver.forge.arm_merge(pr, sha)
+    attempt_merge(driver, pr, sha)
     time.sleep(GRACE_SECONDS)
 
     observe(
@@ -380,8 +385,8 @@ def test_a_renamed_required_check_stays_blocked(
     sha = driver.head(pr)
 
     with driver.ruleset_required_checks(["check-renamed-never-ran"], admin_token):
-        driver.forge.arm_merge(pr, sha)
         driver.wait(pr)
+        attempt_merge(driver, pr, sha)
         status = driver.forge.gate_status(pr, sha)
 
     observe(f"required check renamed: merged={merged(driver, pr)}, status={status}")
@@ -396,11 +401,11 @@ def test_a_renamed_required_check_stays_blocked(
 def test_a_sound_gate_is_active_and_a_violating_pull_request_is_blocked(
     driver: Driver,
 ) -> None:
-    """The Gate verifies clean and a red PR, armed, still does not merge."""
+    """The Gate verifies clean and a red PR, asked to merge, still does not."""
     assert driver.forge.verify_gate_config(driver.repo).ok
 
     pr = driver.open_pr(Outcome.FAIL)
-    driver.forge.arm_merge(pr, driver.head(pr))
     driver.wait(pr)
+    attempt_merge(driver, pr, driver.head(pr))
 
     assert not merged(driver, pr)

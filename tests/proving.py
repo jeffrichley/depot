@@ -30,14 +30,14 @@ from typing import Any, Protocol
 
 import httpx
 
-from depot.forge.base import Forge, GateStatus, PullRequestRef
+from depot.forge.base import Forge, GateStatus, NotMergeableError, PullRequestRef
 from depot.forge.fake import FakeForge
 from depot.forge.github import GitHubForge
 
 CHECK_CONTEXT = os.environ.get("DEPOT_CONTRACT_CHECK", "check")
 RULESET_NAME = os.environ.get("DEPOT_CONTRACT_RULESET", "depot-gate")
 WORKFLOW_PATH = ".github/workflows/ci.yml"
-# GitHub needs a moment to act on an armed PR after the last check finishes.
+# GitHub needs a moment to settle a PR's mergeability after the last check finishes.
 GRACE_SECONDS = 45
 CI_TIMEOUT_SECONDS = 600
 POLL_SECONDS = 5
@@ -70,7 +70,7 @@ class Driver(Protocol):
         ...
 
     def wait(self, pr: PullRequestRef) -> None:
-        """Let the required check finish and auto-merge act on the current head."""
+        """Let the required check finish on the current head."""
         ...
 
     def land_breaking_change(self, pr: PullRequestRef) -> None:
@@ -275,13 +275,13 @@ class GitHubDriver:
         time.sleep(GRACE_SECONDS)
 
     def land_breaking_change(self, pr: PullRequestRef) -> None:
-        """Delete `lib.txt` on the base through a green, armed pull request."""
+        """Delete `lib.txt` on the base through a green, merged pull request."""
         name = f"contract/{uuid.uuid4().hex[:8]}"
         self._branch_from_base(name)
         self.delete_file(name, "lib.txt")
         breaker = self.open_branch_pr(name, f"contract break {name}")
         self.wait(breaker)
-        self.forge.arm_merge(breaker, self.head(breaker))
+        self.merge_when_ready(breaker)
         self._wait_merged(breaker)
 
     def land_conflicting_change(self, pr: PullRequestRef) -> None:
@@ -292,8 +292,21 @@ class GitHubDriver:
         assert self.write_file(name, path, "base version").is_success
         rival = self.open_branch_pr(name, f"contract conflict {name}")
         self.wait(rival)
-        self.forge.arm_merge(rival, self.head(rival))
+        self.merge_when_ready(rival)
         self._wait_merged(rival)
+
+    def merge_when_ready(self, pr: PullRequestRef) -> None:
+        """Merge `pr` at its head, asking again while GitHub says not mergeable yet."""
+        deadline = time.monotonic() + CI_TIMEOUT_SECONDS
+        while True:
+            try:
+                self.forge.merge(pr, self.head(pr))
+            except NotMergeableError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(POLL_SECONDS)
+            else:
+                return
 
     def _wait_merged(self, pr: PullRequestRef) -> None:
         deadline = time.monotonic() + CI_TIMEOUT_SECONDS
@@ -329,7 +342,7 @@ class GitHubDriver:
         self._client.close()
 
     def _undo_merge(self, pull: dict[str, Any]) -> None:
-        """Land a green, armed PR that puts back every file `pull` changed on the base."""
+        """Land a green PR that puts back every file `pull` changed on the base."""
         files = self._checked(
             "GET", f"/repos/{self.repo}/pulls/{pull['number']}/files?per_page=100"
         )
@@ -357,7 +370,7 @@ class GitHubDriver:
             return
         restorer = self.open_branch_pr(name, f"contract restore {name}")
         self.wait(restorer)
-        self.forge.arm_merge(restorer, self.head(restorer))
+        self.merge_when_ready(restorer)
         self._wait_merged(restorer)
         self.api("DELETE", f"/repos/{self.repo}/git/refs/heads/{name}")
 
