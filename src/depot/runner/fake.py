@@ -293,6 +293,14 @@ class FakeRunner:
             )
         )
 
+    def script_assess_crash(self, error: Exception) -> None:
+        """The next Assessor run raises `error`, as a bug in the layers below would."""
+
+        def build(request: AssessRequest) -> AssessReport:  # noqa: ARG001 - the script ignores the request
+            raise error
+
+        self._assess_script.append(build)
+
     def script_assess_unavailable(self, message: str) -> None:
         """Every Assessor run fails to start at all; implement runs are unaffected."""
         self._assess_unavailable = message

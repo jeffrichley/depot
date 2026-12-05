@@ -424,7 +424,8 @@ class _Attempt:
     ) -> RunReport:
         branch = self.forge.attempt_branch(self.number, result.run_id)
         try:
-            if (reason := self._push_reviewed(result)) is not None:
+            reason, kept = self._push_reviewed(result)
+            if reason is not None:
                 return self.escalate(reason, result.run_id)
             pr = self.forge.open_pr(
                 self.repo,
@@ -433,6 +434,8 @@ class _Attempt:
                 conventional_title(result.outcome.pr_title, self.ticket_title),
                 pr_body(self.number, report, result),
             )
+            if kept:  # the PR is open, so the reviewed series' host ref has no use left
+                self.runner.drop_series(self.repo, result.run_id)
         except (RunnerError, ForgeError) as error:
             return self.escalate(
                 f"the run succeeded but opening its PR failed: {error}. Its work is "
@@ -443,19 +446,26 @@ class _Attempt:
             Outcome.PR_OPENED, pr.url, pr=pr, run_id=result.run_id, tier=self._bar(pr)
         )
 
-    def _push_reviewed(self, result: RunSucceeded[ImplementOutcome]) -> str | None:
-        """Push the series, reviewing it first if it edits CI; why not, or None if pushed.
+    def _push_reviewed(
+        self, result: RunSucceeded[ImplementOutcome]
+    ) -> tuple[str | None, bool]:
+        """Push the series, reviewing it first if it edits CI.
+
+        Returns why not (None if pushed), and whether the host ref was kept for the
+        caller to drop once the PR is open.
 
         A series with no workflow edit goes straight to its branch. One with a workflow
         edit goes there with no PR yet, and the Assessor clears it before the PR opens
-        (`depot.cireview`); then the host ref is dropped, as after any push.
+        (`depot.cireview`). A series with no workflow edit has its host ref dropped by the
+        push, as always; a reviewed one is kept until its PR is open, so a failure
+        before then still has its work in the host clone.
         """
         edit = ci_edit(
             self.runner, self.repo, result.run_id, result.base_sha, result.preserved
         )
         if edit is None:
             self.push(result.run_id)
-            return None
+            return None, False
         reason = review_before_pr(
             forge=self.forge,
             runner=self.runner,
@@ -466,9 +476,7 @@ class _Attempt:
             delete_when_cleared=False,
             held_back="no PR was opened",
         )
-        if reason is None:
-            self.runner.drop_series(self.repo, result.run_id)
-        return reason
+        return reason, reason is None
 
     def _bar(self, pr: PullRequest) -> Tier | None:
         """Sort the PR; if the Bar cannot run it stays unclassified, so unmergeable."""

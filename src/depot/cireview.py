@@ -13,11 +13,15 @@ the push for workflows (the App lacks the `workflows` permission) the same hand-
 happens without a review: the old fallback.
 """
 
+import logging
+
 from depot.assessor import RunnerAssessor
 from depot.ciguard import CiEdit
 from depot.config import HostConfig
-from depot.forge.base import Forge, ForgeError, Scope
+from depot.forge.base import Forge, Scope
 from depot.runner.base import Runner, RunnerError, WorkflowsRefusedError
+
+log = logging.getLogger("depot.cireview")
 
 
 def review_branch(pr_number: int, run_id: str) -> str:
@@ -64,12 +68,14 @@ def review_before_pr(  # noqa: PLR0913 - the pieces of one review
         review = assessor.review_ci(repo, branch, diff)
         reasons = review.reasons
         cleared = review.cleared
-    except (RunnerError, ForgeError) as error:
+    except Exception as error:
         cleared, reasons = False, (f"the review could not run: {error}",)
     if cleared and not delete_when_cleared:
         return None
     gone = _delete(forge, runner, repo, branch)
     if cleared:
+        if gone:
+            log.warning("review branch of %s left behind:%s", repo, gone)
         return None
     why = (
         f"The Assessor did not clear this change to CI, so {held_back}{gone}: "

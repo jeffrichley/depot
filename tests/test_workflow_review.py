@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from depot.forge.base import FileChange, PullRequestRef, Tier
+from depot.forge.base import FileChange, ForgeError, PullRequest, PullRequestRef, Tier
 from depot.forge.fake import FakeForge
 from depot.hoststate import MemoryHostState
 from depot.runner.base import AssessReport, AssessRequest
@@ -82,7 +82,9 @@ def test_a_cleared_workflow_change_gets_its_pr_and_is_t1_eligible(world: World) 
     assert (bar.branch, bar.pr_number) == (None, opened.number)
     assert [p.branch for p in world.runner.pushes] == [opened.branch]
     assert world.runner.deleted_branches == []
-    assert world.runner.dropped_series == ["run00001"]  # pushed for good, as any push
+    assert world.runner.dropped_series == [
+        "run00001"
+    ]  # PR open: the host ref has no use
 
 
 def test_the_review_is_told_no_pr_or_ci_exists_yet_and_sees_the_workflow_diff(
@@ -99,6 +101,42 @@ def test_the_review_is_told_no_pr_or_ci_exists_yet_and_sees_the_workflow_diff(
     assert "no pull request is open" in review.prompt
     assert f"### {NIGHTLY}" in review.prompt
     assert "<ci-integrity>" in review.prompt  # the Playbook's CI integrity section
+
+
+def test_a_pr_that_fails_to_open_after_a_cleared_review_keeps_the_series(
+    cli: CliRunner, clock: Callable[[], datetime], tmp_path: Path
+) -> None:
+    """The series is dropped from the host clone only once its PR is open."""
+
+    class NoPr(FakeForge):
+        def open_pr(self, *args: object, **kwargs: object) -> PullRequest:
+            raise ForgeError("GitHub is down")
+
+    forge = NoPr(clock)
+    forge.add_repo(REPO, depot_toml="")
+    forge.add_issue(REPO, 5, title="Add a nightly job", body="Run a nightly job.")
+    config = tmp_path / "host.toml"
+    config.write_text(f'repos = ["{REPO}"]\n')
+    world = World(cli, forge, SpyRunner(forge), config, MemoryHostState(), clock)
+    workflow_series(world)
+    world.runner.script_verdict(CLEARED)
+
+    world.run()
+
+    assert "GitHub is down" in (forge.escalation_reason(REPO, 5) or "")
+    assert world.runner.dropped_series == []
+
+
+def test_a_review_that_blows_up_is_not_a_clearance(world: World) -> None:
+    """Whatever goes wrong inside the review, the branch comes down and Jeff gets it."""
+    workflow_series(world)
+    world.runner.script_assess_crash(ValueError("surprise"))
+
+    world.run()
+
+    assert world.forge.pull_requests() == []
+    assert len(world.runner.deleted_branches) == 1
+    assert "surprise" in (world.forge.escalation_reason(REPO, 5) or "")
 
 
 def test_a_change_that_weakens_the_gate_gets_no_pr_and_its_branch_is_deleted(

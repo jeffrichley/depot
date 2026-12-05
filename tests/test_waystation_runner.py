@@ -869,5 +869,5 @@ def test_a_branch_diff_refuses_a_branch_that_is_not_the_reviewed_head(
     bare = bare_copy(tmp_path, remote)
     runner.push("o/r", run_id, str(bare), "depot/5-abc", keep=True)
 
-    with pytest.raises(RunnerError, match="not"):
+    with pytest.raises(RunnerError, match="is at"):
         runner.branch_diff("o/r", str(bare), "depot/5-abc", "0" * 40)

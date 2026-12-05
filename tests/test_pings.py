@@ -112,9 +112,10 @@ def test_a_failed_run_mentions_once_however_many_polls_follow(
     assert world.forge.mentions(REPO) == ["ticket#1"]
 
 
-def test_a_refused_ci_change_mentions_once(world: WatchWorld) -> None:
-    """A series that edits CI is never pushed; Jeff is told once."""
+def test_a_ci_change_that_is_not_cleared_mentions_once(world: WatchWorld) -> None:
+    """A CI change the review does not clear gets no PR; Jeff is told once."""
     world.add_ticket(1)
+    world.runner.script_assess_unavailable("no image")
     world.runner.script_success(changed=(".github/workflows/ci.yml",))
 
     world.watch(polls=3)

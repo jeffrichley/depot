@@ -86,7 +86,7 @@ The agent run that replays a conflicting pull request's commits onto the current
 _Avoid_: merger, rebaser
 
 **Escalation**:
-Routing a **Ticket** or a pull request to Jeff because something broke and needs him: a failed or abnormal run, a CI change refused, a push refused, an image-broken latch, a **Pause** (the one mention is on the Pause issue), a **Resolver** that gave up, a lane head that cannot merge, or an **Assessor** that could not judge. It carries the `depot:needs-jeff` label and exactly one @mention of Jeff; repeats on later polls add none. The one rule: Jeff is notified only when something broke.
+Routing a **Ticket** or a pull request to Jeff because something broke and needs him: a failed or abnormal run, a CI change the **CI review** did not clear, a push refused, an image-broken latch, a **Pause** (the one mention is on the Pause issue), a **Resolver** that gave up, a lane head that cannot merge, or an **Assessor** that could not judge. It carries the `depot:needs-jeff` label and exactly one @mention of Jeff; repeats on later polls add none. The one rule: Jeff is notified only when something broke.
 _Avoid_: handoff, flagging
 
 **Review**:
