@@ -81,6 +81,22 @@ def test_an_assessor_t2_verdict_waits_for_review_without_a_mention(
     assert world.forge.mentions(REPO) == []
 
 
+def test_an_observe_mode_protected_path_pr_the_assessor_judged_mentions_no_one(
+    world: WatchWorld,
+) -> None:
+    """Observe mode judges a Protected-path PR too; it still only awaits review."""
+    world.forge.add_repo(REPO, depot_toml=f"{TOML}auto_merge = false\n")
+    world.add_ticket(1)
+    world.forge.script_diff(PROTECTED)
+    world.runner.script_verdict()
+
+    world.watch(polls=2)
+
+    assert world.forge.tier_of(the_pr(world)) is Tier.T2
+    assert world.forge.pr_escalated(the_pr(world))
+    assert world.forge.mentions(REPO) == []
+
+
 # --- Escalation: something broke, exactly one mention -----------------------------------
 
 

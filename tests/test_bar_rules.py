@@ -259,24 +259,72 @@ def test_auto_merge_false_still_asks_the_assessor_and_records_its_tier() -> None
     assert decision_record(decision, "tag", "h").assessed_tier is Tier.T1
 
 
-def test_a_verdict_the_assessor_never_gave_records_no_assessed_tier() -> None:
-    """A Protected path, a docs PR and a fail-closed run have no verdict to compare."""
+def test_observe_mode_asks_the_assessor_whatever_script_rules_fired() -> None:
+    """A Protected path, a docs PR and a suppression are all judged under the brake."""
     off = parse_repo_config("auto_merge = false")
+    for files in [
+        (change("justfile", "@@\n+a"),),
+        (change("README.md", "@@\n+a"),),
+        (change("src/a.py", "@@\n+x  # noqa"),),
+    ]:
+        decision = decide(
+            PR,
+            PullRequestDiff(head_sha="h", files=files),
+            off,
+            ticket_edited=False,
+            assessor=_Clears(),
+        )
+        assert decision.tier is Tier.T2
+        assert decision_record(decision, "tag", "h").assessed_tier is Tier.T1
+
+
+def test_a_paused_repo_in_observe_mode_is_not_assessed() -> None:
+    """The Pause comes first: nobody is asked, nothing is assessed."""
 
     class Refuses:
         def assess(self, pr: object, diff: object) -> Assessment:
             raise AssertionError("must not be asked")
 
-    for files, config, assessor in [
-        ((change("justfile", "@@\n+a"),), off, Refuses()),
-        ((change("README.md", "@@\n+a"),), off, Refuses()),
-        ((change("src/a.py", "@@\n+a"),), CONFIG, NoAssessor()),
-    ]:
-        decision = decide(
-            PR,
-            PullRequestDiff(head_sha="h", files=files),
-            config,
-            ticket_edited=False,
-            assessor=assessor,  # type: ignore[arg-type]  # a test double with the same method
-        )
-        assert decision_record(decision, "tag", "h").assessed_tier is None
+    decision = decide(
+        PR,
+        PullRequestDiff(head_sha="h", files=(change("src/a.py", "@@\n+a"),)),
+        parse_repo_config("auto_merge = false"),
+        ticket_edited=False,
+        assessor=Refuses(),  # type: ignore[arg-type]  # a test double with the same method
+        paused="url",
+    )
+    assert decision_record(decision, "tag", "h").assessed_tier is None
+
+
+def test_the_record_says_whether_script_rules_fired() -> None:
+    """Under the brake alone: False. With a Protected path beside it: True."""
+    off = parse_repo_config("auto_merge = false")
+    src = (change("src/a.py", "@@\n+a"),)
+    protected = (change("justfile", "@@\n+a"),)
+    flags = [
+        decision_record(
+            decide(
+                PR,
+                PullRequestDiff(head_sha="h", files=files),
+                config,
+                ticket_edited=False,
+                assessor=_Clears(),
+            ),
+            "tag",
+            "h",
+        ).script_rules_fired
+        for files, config in [(src, off), (protected, off), (protected, CONFIG)]
+    ]
+    assert flags == [False, True, True]
+
+
+def test_a_failed_closed_verdict_records_no_assessed_tier() -> None:
+    """No usable verdict, nothing to compare."""
+    decision = decide(
+        PR,
+        PullRequestDiff(head_sha="h", files=(change("src/a.py", "@@\n+a"),)),
+        CONFIG,
+        ticket_edited=False,
+        assessor=NoAssessor(),
+    )
+    assert decision_record(decision, "tag", "h").assessed_tier is None

@@ -62,11 +62,15 @@ Jeff's rules the **Assessor** follows to decide T1 or T2.
 _Avoid_: prompt, policy
 
 **Decision record**:
-The machine-readable facts behind a **Tier**: the deciding rule, the **Assessor**'s verdict enums, **Playbook** hash, model, image and classified head. Kept as a trailing marker in the PR's why-comment so `depot export` can read it back from GitHub.
+The machine-readable facts behind a **Tier**: the deciding rule, the **Assessor**'s verdict enums, **Playbook** hash, model, image, classified head, and whether script rules fired beside the observe brake. Kept as a trailing marker in the PR's why-comment so `depot export` can read it back from GitHub.
 _Avoid_: verdict log, audit trail
 
+**Script rules**:
+The Bar's deterministic rules, as opposed to the **Assessor**'s judgement: a Pause, an edited Ticket, a PR with no files, a Protected path, a suppression, the T0 paths. `auto_merge = false` (observe mode) is not one: it is a brake that holds every PR at T2. The **Decision record** keeps whether any script rule fired.
+_Avoid_: hard rules
+
 **Agreement**:
-A recorded Assessor verdict that matched what Jeff did with the pull request: a T1 verdict he merged unchanged (no commit by anyone but Depot after the verdict), or a T2 verdict he changed or closed. Counted over a repo's last 30 Depot PRs that Jeff acted on, and shown by `depot status` as `agreed X of Y`. About 10 is the signal to turn `auto_merge` on after starting a repo with it off (observe first).
+A recorded Assessor verdict that matched what Jeff did with the pull request: a T1 verdict he merged unchanged (no commit by anyone but Depot after the verdict), or a T2 verdict he changed or closed. Counted over a repo's last 30 Depot PRs that Jeff acted on, and shown by `depot status` as `agreed X of Y`. About 10 is the signal to turn `auto_merge` on after starting a repo with it off (observe first). Under observe mode the **Assessor** judges every unpaused PR, including one a Protected path or suppression made T2 anyway; the **Decision record** says whether script rules fired, so the two can be told apart.
 _Avoid_: accuracy, hit rate
 
 **Merge lane**:

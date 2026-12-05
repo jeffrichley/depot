@@ -97,6 +97,7 @@ def test_a_t1_pr_carries_its_verdict_enums_and_how_it_was_judged(world: World) -
         PullRequestRef(repo=REPO, number=opened.number)
     )
     assert (pr["assessor_attempts"], pr["assessor_timed_out"]) == (1, False)
+    assert pr["script_rules_fired"] is False
 
 
 def test_a_failed_condition_is_t2_decided_by_the_assessor(world: World) -> None:
@@ -219,6 +220,7 @@ def test_a_pr_with_no_recorded_decision_has_nulls_where_github_cannot_say(
         "verdict",
         "assessor_attempts",
         "assessor_timed_out",
+        "script_rules_fired",
     ):
         assert pr[field] is None
 
@@ -373,7 +375,7 @@ def test_every_line_carries_the_schema_version_and_a_kind(world: World) -> None:
         "pause",
         "pull_request",
     }
-    assert {r["schema_version"] for r in lines} == {1}
+    assert {r["schema_version"] for r in lines} == {2}
 
 
 # --- the options --------------------------------------------------------------------
@@ -485,3 +487,19 @@ def test_the_clock_is_not_the_since(world: World) -> None:
 
     assert code == 0
     assert [r for r in lines if r["kind"] == "pull_request"] == []
+
+
+def test_an_observed_pr_a_protected_path_made_t2_exports_both_facts(
+    world: World,
+) -> None:
+    """Under the brake with a Protected path: a verdict and `script_rules_fired`."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    world.forge.script_diff(FileChange(path="justfile", additions=1, patch="@@\n+a"))
+    world.runner.script_verdict()
+
+    world.run()
+
+    pr = the_pr(world)
+    assert pr["deciding_path"] == "auto_merge_off"
+    assert pr["script_rules_fired"] is True
+    assert pr["verdict"] is not None

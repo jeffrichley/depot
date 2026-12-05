@@ -4,8 +4,9 @@ A repo starts with `auto_merge = false`, so every PR goes to Jeff with the Asses
 verdict recorded. Once about `ENOUGH` verdicts match Jeff's calls, he turns auto-merge on.
 
 Among a repo's recent Depot PRs, only those Jeff acted on count: he merged one himself,
-or closed it unmerged. A PR still open, one Depot merged, and one with no verdict (a rule
-made it T2, or the Assessor failed closed) are left out.
+or closed it unmerged. A PR still open, one Depot merged, and one with no verdict (the
+repo was Paused, a rule made it T2 with `auto_merge = true`, or the Assessor failed closed)
+are left out. A PR script rules made T2 anyway still counts under observe mode.
 
 - T1 verdict: agreed if Jeff merged it unchanged (no commit by anyone but Depot after
   the verdict); disagreed if he changed it or closed it.

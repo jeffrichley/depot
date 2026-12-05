@@ -414,13 +414,18 @@ class DecisionRecord(BaseModel):
     playbook_sha: str | None = None  # only when the Assessor judged
     model: str | None = None
     image_tag: str | None = None
-    verdict: VerdictRecord | None = None  # None when no rule needed the Assessor
+    verdict: VerdictRecord | None = (
+        None  # None when it was not asked (a Pause; a rule, T0 or docs with auto_merge on)
+    )
     # The Tier the Assessor's own verdict gave, kept apart from `tier` because a rule
     # (`auto_merge = false`) can still make the PR T2. None: it gave no verdict.
     assessed_tier: Tier | None = None
 
     attempts: int | None = None  # Assessor tries used: 2 means the retry ran
     timed_out: bool = False
+    # A rule besides `auto_merge = false` fired (Protected path, suppression, Pause...),
+    # so the PR was T2 anyway. None: a record from before this was kept.
+    script_rules_fired: bool | None = None
 
     @property
     def verdict_tier(self) -> Tier | None:
