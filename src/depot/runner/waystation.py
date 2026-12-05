@@ -375,7 +375,7 @@ class WaystationRunner:
         return Reaped(containers=containers, workspaces=workspaces)
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
-        """Push the run's preserved branch from the host clone, then drop it."""
+        """Rebase the run's preserved branch onto the default branch, push it, drop it."""
         hostgit.push_run(hostgit.clone_path(self._root, repo), url, run_id, branch)
 
     def series_changes(self, repo: str, run_id: str, base_sha: str) -> SeriesChanges:
@@ -398,7 +398,7 @@ class WaystationRunner:
     def force_push(
         self, repo: str, run_id: str, url: str, branch: str, expect_sha: str
     ) -> str:
-        """Force-push the run's preserved branch over `branch`, leased to `expect_sha`."""
+        """Rebase, then force-push the run's branch over `branch`, leased to `expect_sha`."""
         return hostgit.force_push_run(
             hostgit.clone_path(self._root, repo), url, run_id, branch, expect_sha
         )

@@ -794,3 +794,18 @@ def test_a_push_still_refused_for_workflows_is_retried_once_then_refused_cleanly
     assert "default branch" in str(refused.value)
     assert "remote:" not in str(refused.value)
     assert "refusing to allow" not in str(refused.value)
+
+
+def test_a_series_main_already_has_is_a_clean_refusal_not_an_empty_push(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Rebasing drops commits main already has; a series left empty is never pushed."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    commit_on(remote, {"a.txt": "1"}, "feat: same change landed by hand")
+    bare = bare_copy(tmp_path, remote)
+
+    with pytest.raises(RunnerError) as refused:
+        runner.push("o/r", run_id, str(bare), "depot/5-abc")
+
+    assert "nothing is left to push" in str(refused.value)
+    assert git(bare, "branch", "--list", "depot/5-abc") == ""

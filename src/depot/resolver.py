@@ -9,9 +9,11 @@ here: a resolve is never re-stamped, even when the PR's own diff came out byte-i
 because the Resolver is an agent that edited the code. A resolve that touches a file
 outside the original diff is T2 at once. The check is by file path only; a hunk the
 Resolver added inside a file the PR already changed is left to the Bar and the Assessor,
-who now see the resolved diff whole. A run whose agent exited non-zero, or whose series edits CI (Depot's App may not push
-workflows), is escalated before any push, as for a Ticket run (`depot.ciguard`). A failed run, an empty series, a head that moved, or a third conflict (at most
-`MAX_RESOLVES` per PR, counted from the resolver comments) goes to Jeff as T2.
+who now see the resolved diff whole. A run whose agent exited non-zero, or whose series
+edits CI (Depot's App may not push workflows), is escalated before any push, as for a
+Ticket run (`depot.ciguard`). A failed run, an empty series, a head that moved, or a
+third conflict (at most `MAX_RESOLVES` per PR, counted from the resolver comments) goes
+to Jeff as T2.
 """
 
 import logging

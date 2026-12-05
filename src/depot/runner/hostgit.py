@@ -102,7 +102,13 @@ def _rebase_onto_default(clone: Path, url: str, local: str) -> None:
                 f"the default branch moved on, and its changes conflict with the "
                 f"series in {files}; the series is on `{local}` in the host clone"
             ) from None
-        _git(clone, "update-ref", ref, _git(work, "rev-parse", "HEAD"))
+        head = _git(work, "rev-parse", "HEAD")
+        if head == tip:
+            raise RunnerError(
+                "the default branch already has every change in the series, so "
+                f"nothing is left to push; the series is on `{local}` in the host clone"
+            )
+        _git(clone, "update-ref", ref, head)
     finally:
         subprocess.run(
             ["git", "-C", str(clone), "worktree", "remove", "--force", str(work)],
@@ -127,14 +133,15 @@ def _push_onto_default(
     and retry once, then fail with a reason, not git's output.
     """
     spec = f"refs/heads/{local}:refs/heads/{branch}"
-    for attempt in (1, 2):
+    retried = 2  # the retry is the second and last try
+    for attempt in range(1, retried + 1):
         _rebase_onto_default(clone, url, local)
         try:
             _git(clone, "push", "--quiet", *flags, url, spec)
         except RunnerError as error:
             if not _refused_for_workflows(error):
                 raise
-            if attempt == 2:  # noqa: PLR2004 - the retry is the second and last try
+            if attempt == retried:
                 raise RunnerError(
                     f"GitHub refused the push of `{branch}`: its `.github/workflows` "
                     "files differ from the default branch's even after rebasing onto "
