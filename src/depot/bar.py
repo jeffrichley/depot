@@ -6,7 +6,8 @@ alone. `run_bar` is the one function that talks to the Forge.
 
 A T2 reason can be stacked: every rule that fires is named, and the first one
 fired is the Decision's `path`, which the decision record keeps for `depot export`. A PR no rule sends to T2
-and that is not T0 goes to the Assessor through the `Assessor` seam below.
+and that is not T0 goes to the Assessor through the `Assessor` seam below; under
+`auto_merge = false` (observe mode) every unpaused PR does, and stays T2.
 """
 
 import re

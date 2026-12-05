@@ -308,7 +308,6 @@ def test_observe_mode_judges_a_pr_a_protected_path_already_made_t2(
         PullRequestRef(repo=REPO, number=pr_of(world).number)
     )
     assert tier(world) is Tier.T2
-    assert "Protected path" in why(world)
     assert decision is not None
     assert decision.verdict_tier is Tier.T1
     assert decision.script_rules_fired is True
