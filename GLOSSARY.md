@@ -82,7 +82,7 @@ The per-repo queue through which pull requests that will auto-merge are merged o
 _Avoid_: merge queue (GitHub's feature), merger
 
 **Resolver**:
-The agent run that replays a conflicting pull request's commits onto the current base, force-pushes the result to the same branch and sends it back through the **Bar**; at most twice per pull request. Like a **Ticket** run, it escalates instead of pushing when its agent exits non-zero or its series edits CI.
+The agent run that replays a conflicting pull request's commits onto the current base, force-pushes the result to the same branch and sends it back through the **Bar**; at most twice per pull request. Like a **Ticket** run, it escalates when its agent exits non-zero, and a series that edits CI gets a **CI review** before it is pushed to the PR.
 _Avoid_: merger, rebaser
 
 **Escalation**:
