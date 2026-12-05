@@ -185,8 +185,10 @@ def plan(
         table.add_row(str(order), pick.repo, f"#{pick.number}", pick.title, "claim")
     for skip in result.skipped:
         table.add_row("", skip.repo, f"#{skip.number}", skip.title, skip.reason.value)
-    for gone in result.repos_skipped:
-        table.add_row("", gone.repo, "", gone.detail, gone.reason.value)
+    for skipped_repo in result.repos_skipped:
+        table.add_row(
+            "", skipped_repo.repo, "", skipped_repo.detail, skipped_repo.reason.value
+        )
     Console().print(table)
     typer.echo(f"free slots: {result.free_slots}")
 
@@ -334,7 +336,7 @@ def watch(
     """Run the daemon: poll the Watch list, claim Tickets and run them in the background.
 
     One per host. Re-reads the host config every poll. Exit 0 on a clean stop, 1 when
-    another watcher holds the host lock or no Watch list repo is workable, 2 when the host
+    another watcher holds the host lock or the App is on no Watch list repo, 2 when the host
     config is invalid at startup. A repo that fails the start guard (no App, no
     `depot.toml`, unsound Gate) is skipped and retried each poll; the others run.
     """
@@ -415,7 +417,7 @@ def _start_guard(services: Services, host: HostConfig) -> list[str]:
         typer.echo(
             f"skipping {repo}: {skip.reason.value} {skip.detail}".rstrip(), err=True
         )
-        if skip.reason not in {RepoSkipReason.APP_NOT_INSTALLED}:
+        if skip.reason is not RepoSkipReason.APP_NOT_INSTALLED:
             reachable.append(repo)
     return reachable
 
@@ -721,6 +723,8 @@ def _render_status(result: Status, now: datetime) -> None:
 
 
 def _render_skipped(console: Console, result: Status) -> None:
+    if not result.skipped:
+        return
     skipped = Table("repo", "reason", "detail")
     for s in result.skipped:
         skipped.add_row(s.repo, s.reason.value, s.detail)

@@ -30,7 +30,7 @@ from depot.forge.base import (
     ticket_of_branch,
 )
 from depot.hoststate import HostState
-from depot.selector import RepoSkip, repo_skip
+from depot.selector import RepoSkip, RepoSkipReason, repo_skip
 
 DEFAULT_WINDOW = timedelta(days=30)
 _SINCE = re.compile(r"^(\d+)([hdw])$")
@@ -301,8 +301,9 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
     errors: list[str] = []
     for repo in host.repos:
         if (skip := repo_skip(repo, forge)) is not None:
-            skipped.append(skip)  # Depot does not work it; the daemon retries each poll
-            continue
+            skipped.append(skip)  # the daemon retries it each poll
+            if skip.reason is RepoSkipReason.APP_NOT_INSTALLED:
+                continue  # nothing readable; any other skip may still hold PRs for Jeff
         try:
             r, w, ln, c, a = _repo_status(forge, repo, now, window)
         except ForgeError as error:

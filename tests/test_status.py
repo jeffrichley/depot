@@ -319,6 +319,21 @@ def test_a_repo_depot_skips_is_listed_with_its_reason(world: WatchWorld) -> None
     assert data["errors"] == []
 
 
+def test_a_skipped_repo_with_a_gate_problem_still_shows_what_waits_on_jeff(
+    world: WatchWorld,
+) -> None:
+    """Only a repo with no App is hidden: an unsound Gate does not hide its needs-jeff Tickets."""
+    world.forge.add_repo("a/unsound", depot_toml=TOML, gate_problems=("no check",))
+    world.forge.add_issue("a/unsound", 7, title="Stuck")
+    world.forge.escalate_ticket("a/unsound", 7, "broke")
+    world.write_config('repos = ["a/unsound"]\n')
+
+    data = facts(world)
+
+    assert [s["repo"] for s in data["skipped"]] == ["a/unsound"]
+    assert [w["repo"] for w in data["waiting"]] == ["a/unsound"]
+
+
 def test_the_table_names_the_skipped_repos(world: WatchWorld) -> None:
     """A person sees a Skipped repos section with the repo and why."""
     world.write_config(f'repos = ["{REPO}", "a/stranger"]\n')

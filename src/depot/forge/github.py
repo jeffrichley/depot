@@ -906,7 +906,8 @@ class GitHubForge:
                 f"unlabel {pr.repo}#{pr.number}",
                 ok_statuses=(404,),
             )
-        body = f"{COMMENT_MARK}\n{WHY_MARK}\n{_t2_line(pr.repo, escalation) if tier is Tier.T2 else ''}{why}"
+        first = _t2_line(pr.repo, escalation) if tier is Tier.T2 else ""
+        body = f"{COMMENT_MARK}\n{WHY_MARK}\n{first}{why}"
         existing = next(
             (c for c in self._comments(pr.repo, pr.number) if WHY_MARK in c["body"]),
             None,
