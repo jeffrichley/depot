@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from depot.forge.base import Forge, PauseEvent, PullHistory, Strike, Tier, TierCounts
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def parse_since(text: str) -> datetime:
@@ -91,6 +91,7 @@ class Verdict(BaseModel):
     complexity: str
     findings: FindingCounts
     escalate: bool
+    ci_integrity: str
 
 
 class StrikeRecord(BaseModel):
@@ -185,6 +186,7 @@ def pull_request_record(history: PullHistory) -> PullRequestRecord:
                     minor=verdict.minor_findings,
                 ),
                 escalate=verdict.escalate,
+                ci_integrity=verdict.ci_integrity,
             )
             if verdict
             else None

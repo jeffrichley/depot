@@ -15,6 +15,7 @@ from waystation import (
 )
 from waystation.results import Conflict, Failure, HookRaised, IntegrationReport
 
+from depot.forge.base import FileChange, PullRequestDiff
 from depot.image import Image
 from depot.runner.base import (
     AssessReport,
@@ -31,6 +32,7 @@ from depot.runner.base import (
     RunStarted,
     SeriesChanges,
     SetupFailedError,
+    WorkflowsRefusedError,
 )
 from depot.verdict import Verdict
 
@@ -54,6 +56,7 @@ class Push:
     run_id: str
     url: str
     branch: str
+    keep: bool = False  # the host ref stays, as for a series still to be reviewed
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,11 @@ class FakeRunner:
     _resolve_unavailable: str | None = None
     _changes: dict[str, SeriesChanges] = field(default_factory=dict)
     saved_patches: dict[str, str] = field(default_factory=dict)  # run id -> patch
+    deleted_branches: list[str] = field(default_factory=list)
+    dropped_series: list[str] = field(default_factory=list)  # run ids
+    _pushed: dict[str, str] = field(default_factory=dict)  # branch -> run id
+    _refuse_workflows: bool = False
+    _delete_failure: str | None = None
     _unavailable: str | None = None
     _assess_unavailable: str | None = None
     _runs: int = 0
@@ -216,6 +224,14 @@ class FakeRunner:
                 exception=SetupFailedError("setup exited 1: no such file"),
             ),
         )
+
+    def script_push_refused_for_workflows(self) -> None:
+        """Every push is refused as GitHub refuses an App without `workflows`."""
+        self._refuse_workflows = True
+
+    def script_delete_failure(self, message: str) -> None:
+        """Every branch delete fails with `message`."""
+        self._delete_failure = message
 
     def script_unavailable(self, message: str) -> None:
         """Every run fails to start at all, as with no image on the host."""
@@ -421,9 +437,42 @@ class FakeRunner:
         self.saved_patches[run_id] = patch
         return f"/host/patches/{run_id}.patch"
 
-    def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
-        """Record the push."""
-        self.pushes.append(Push(repo, run_id, url, branch))
+    def push(
+        self, repo: str, run_id: str, url: str, branch: str, *, keep: bool = False
+    ) -> str:
+        """Record the push, or refuse it for workflows; return the pushed tip."""
+        if self._refuse_workflows:
+            raise WorkflowsRefusedError(f"GitHub refused the push of `{branch}`")
+        self.pushes.append(Push(repo, run_id, url, branch, keep))
+        self._pushed[branch] = run_id
+        return f"tip-{run_id}"
+
+    def delete_branch(self, repo: str, url: str, branch: str) -> None:  # noqa: ARG002 - one fake remote
+        """Record the delete, or fail it."""
+        if self._delete_failure is not None:
+            raise RunnerError(self._delete_failure)
+        self.deleted_branches.append(branch)
+
+    def branch_diff(
+        self,
+        repo: str,  # noqa: ARG002 - one fake clone
+        url: str,  # noqa: ARG002 - one fake remote
+        branch: str,
+        head_sha: str,
+    ) -> PullRequestDiff:
+        """The pushed series' scripted changes, as a diff."""
+        changes = self._changes[self._pushed[branch]]
+        return PullRequestDiff(
+            head_sha=head_sha,
+            files=tuple(
+                FileChange(path=p, additions=3, patch=_patch((p,), 3))
+                for p in changes.paths
+            ),
+        )
+
+    def drop_series(self, repo: str, run_id: str) -> None:  # noqa: ARG002 - one fake clone
+        """Record the drop."""
+        self.dropped_series.append(run_id)
 
 
 def _patch(paths: tuple[str, ...], filler_lines: int) -> str:

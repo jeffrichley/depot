@@ -71,7 +71,9 @@ def test_globs_match_like_depot_toml_says(
 @pytest.mark.parametrize(
     "path",
     [
-        ".github/workflows/ci.yml",
+        ".github/CODEOWNERS",
+        ".github/dependabot.yml",
+        ".github/actions/setup/action.yml",
         "justfile",
         "pyproject.toml",
         "uv.lock",
@@ -87,6 +89,14 @@ def test_globs_match_like_depot_toml_says(
 def test_default_protected_paths_are_protected(path: str) -> None:
     """Each default Protected path classifies as protected."""
     assert classify_path(path, CONFIG).category is Category.PROTECTED
+
+
+@pytest.mark.parametrize(
+    "path", [".github/workflows/ci.yml", ".github/workflows/nightly.yaml"]
+)
+def test_ci_workflows_are_not_protected_by_default(path: str) -> None:
+    """The Assessor reviews a workflow change; the path alone no longer sends it to Jeff."""
+    assert classify_path(path, CONFIG).category is Category.OTHER
 
 
 @pytest.mark.parametrize("path", ["README.md", "GLOSSARY.md", "docs/adr/0002.md"])

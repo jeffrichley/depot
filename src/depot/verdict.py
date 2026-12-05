@@ -22,6 +22,9 @@ RiskFlag = Literal[
 ]
 
 
+CiIntegrity = Literal["not_touched", "preserved", "weakened"]
+
+
 class Finding(BaseModel):
     """One thing the Assessor found, where, and how bad."""
 
@@ -47,13 +50,56 @@ class Verdict(BaseModel):
     findings: tuple[Finding, ...]
     escalate: bool
     escalate_reason: str = ""
+    # Playbook "CI integrity": what the change does to `.github/workflows/`. The default
+    # is the value for a diff that does not touch them.
+    ci_integrity: CiIntegrity = "not_touched"
     head_sha: str
     summary: str
 
 
-def blockers(verdict: Verdict, classified_sha: str) -> tuple[str, ...]:
-    """Every condition of the T1 AND that this verdict fails; none means T1."""
+def ci_blockers(verdict: Verdict, classified_sha: str) -> tuple[str, ...]:
+    """Why a verdict does not clear a change to CI workflows; none means it clears.
+
+    This is the whole of the pre-PR review: it asks only whether the change keeps the
+    Gate sound. Everything else about the change is the Bar's, once its PR is open.
+    """
     failed: list[str] = []
+    if verdict.ci_integrity != "preserved":
+        failed.append(f"ci_integrity is {verdict.ci_integrity}")
+    failed.extend(
+        f"{f.severity} finding in `{f.file}`: {f.text}"
+        for f in verdict.findings
+        if f.severity == "blocker"
+    )
+    if verdict.escalate:
+        failed.append(
+            f"the Assessor escalated: {verdict.escalate_reason or 'no reason'}"
+        )
+    if verdict.head_sha != classified_sha:
+        failed.append(
+            f"the verdict is for {verdict.head_sha[:12]}, not the reviewed "
+            f"{classified_sha[:12]}"
+        )
+    return tuple(failed)
+
+
+def _ci_condition(verdict: Verdict, *, ci_touched: bool) -> tuple[str, ...]:
+    if verdict.ci_integrity == "weakened":
+        return ("ci_integrity is weakened",)
+    if ci_touched and verdict.ci_integrity == "not_touched":
+        return ("the diff changes CI workflows, but ci_integrity is not_touched",)
+    return ()
+
+
+def blockers(
+    verdict: Verdict, classified_sha: str, *, ci_touched: bool = False
+) -> tuple[str, ...]:
+    """Every condition of the T1 AND that this verdict fails; none means T1.
+
+    `ci_touched`: the diff changes CI workflows, so the verdict must say they are
+    `preserved`; `weakened` is T2 either way.
+    """
+    failed: list[str] = list(_ci_condition(verdict, ci_touched=ci_touched))
     if verdict.ticket_match != "full":
         failed.append(f"ticket_match is {verdict.ticket_match}")
     if verdict.scope_creep != "none":

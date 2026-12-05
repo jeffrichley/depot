@@ -1,7 +1,8 @@
 """One Ticket's run, end to end: guard, claim, run, check, push, open the PR.
 
-A run whose agent exited non-zero, or whose series edits CI, escalates before any push
-(`depot.ciguard`).
+A run whose agent exited non-zero escalates before any push (`depot.ciguard`). A series
+that edits CI workflows is pushed with no PR and reviewed by the Assessor first; only a
+cleared one opens its PR, any other escalates with the patch (`depot.cireview`).
 
 Core logic only. It speaks to GitHub through the `Forge` and to waystation and host git
 through the `Runner`, so both are faked in its tests. A PR opens unclassified (no Tier,
@@ -37,7 +38,8 @@ from waystation.results import Failure
 
 from depot.assessor import RunnerAssessor
 from depot.bar import run_bar
-from depot.ciguard import abnormal_exit, ci_escalation
+from depot.ciguard import abnormal_exit, ci_edit
+from depot.cireview import review_before_pr
 from depot.config import HostConfig, RepoConfig, parse_repo_config
 from depot.forge.base import (
     AlreadyClaimedError,
@@ -422,17 +424,8 @@ class _Attempt:
     ) -> RunReport:
         branch = self.forge.attempt_branch(self.number, result.run_id)
         try:
-            if (
-                reason := ci_escalation(
-                    self.runner,
-                    self.repo,
-                    result.run_id,
-                    result.base_sha,
-                    result.preserved,
-                )
-            ) is not None:
+            if (reason := self._push_reviewed(result)) is not None:
                 return self.escalate(reason, result.run_id)
-            self.push(result.run_id)
             pr = self.forge.open_pr(
                 self.repo,
                 self.number,
@@ -449,6 +442,33 @@ class _Attempt:
         return RunReport(
             Outcome.PR_OPENED, pr.url, pr=pr, run_id=result.run_id, tier=self._bar(pr)
         )
+
+    def _push_reviewed(self, result: RunSucceeded[ImplementOutcome]) -> str | None:
+        """Push the series, reviewing it first if it edits CI; why not, or None if pushed.
+
+        A series with no workflow edit goes straight to its branch. One with a workflow
+        edit goes there with no PR yet, and the Assessor clears it before the PR opens
+        (`depot.cireview`); then the host ref is dropped, as after any push.
+        """
+        edit = ci_edit(
+            self.runner, self.repo, result.run_id, result.base_sha, result.preserved
+        )
+        if edit is None:
+            self.push(result.run_id)
+            return None
+        reason = review_before_pr(
+            forge=self.forge,
+            runner=self.runner,
+            host=self.host,
+            ticket=self.number,
+            edit=edit,
+            branch=self.forge.attempt_branch(self.number, result.run_id),
+            delete_when_cleared=False,
+            held_back="no PR was opened",
+        )
+        if reason is None:
+            self.runner.drop_series(self.repo, result.run_id)
+        return reason
 
     def _bar(self, pr: PullRequest) -> Tier | None:
         """Sort the PR; if the Bar cannot run it stays unclassified, so unmergeable."""

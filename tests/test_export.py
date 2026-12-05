@@ -89,6 +89,7 @@ def test_a_t1_pr_carries_its_verdict_enums_and_how_it_was_judged(world: World) -
         "complexity": "medium",
         "findings": {"blocker": 0, "major": 0, "minor": 1},
         "escalate": False,
+        "ci_integrity": "not_touched",
     }
     assert pr["playbook_sha"] == playbook_sha()
     assert pr["model"]
@@ -375,7 +376,7 @@ def test_every_line_carries_the_schema_version_and_a_kind(world: World) -> None:
         "pause",
         "pull_request",
     }
-    assert {r["schema_version"] for r in lines} == {2}
+    assert {r["schema_version"] for r in lines} == {3}
 
 
 # --- the options --------------------------------------------------------------------

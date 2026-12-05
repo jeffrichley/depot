@@ -29,7 +29,7 @@ from waystation import (
 from waystation.agents.protocol import AgentLine, AgentProvider
 
 from depot import image as sandbox_image
-from depot.forge.base import Token
+from depot.forge.base import PullRequestDiff, Token
 from depot.image import Image
 from depot.limits import LimitWatch
 from depot.runner import hostgit
@@ -248,9 +248,16 @@ class WaystationRunner:
         """Run the read-only Assessor in a fresh sandbox on a checkout of the PR head."""
         image = self._choose_image(request.image_pin)
         clone = hostgit.ensure_clone(self._root, request.repo)
-        hostgit.fetch_pull_head(
-            clone, request.fetch_url, request.pr_number, request.head_sha
-        )
+        if request.branch is not None:
+            hostgit.fetch_branch_head(
+                clone, request.fetch_url, request.branch, request.head_sha
+            )
+        elif request.pr_number is not None:
+            hostgit.fetch_pull_head(
+                clone, request.fetch_url, request.pr_number, request.head_sha
+            )
+        else:
+            raise RunnerError("an Assessor run needs a PR number or a branch")
         models: list[str] = []
 
         def see_model(_ctx: RunContext, line: AgentLine) -> None:
@@ -374,9 +381,29 @@ class WaystationRunner:
                 workspaces += 1
         return Reaped(containers=containers, workspaces=workspaces)
 
-    def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
+    def push(
+        self, repo: str, run_id: str, url: str, branch: str, *, keep: bool = False
+    ) -> str:
         """Rebase the run's preserved branch onto the default branch, push it, drop it."""
-        hostgit.push_run(hostgit.clone_path(self._root, repo), url, run_id, branch)
+        return hostgit.push_run(
+            hostgit.clone_path(self._root, repo), url, run_id, branch, keep=keep
+        )
+
+    def delete_branch(self, repo: str, url: str, branch: str) -> None:
+        """Delete `branch` on the remote."""
+        hostgit.delete_remote_branch(hostgit.clone_path(self._root, repo), url, branch)
+
+    def branch_diff(
+        self, repo: str, url: str, branch: str, head_sha: str
+    ) -> PullRequestDiff:
+        """The pushed branch's diff against the default branch."""
+        return hostgit.branch_diff(
+            hostgit.clone_path(self._root, repo), url, branch, head_sha
+        )
+
+    def drop_series(self, repo: str, run_id: str) -> None:
+        """Drop the run's preserved branch from the host clone."""
+        hostgit.drop_series(hostgit.clone_path(self._root, repo), run_id)
 
     def series_changes(self, repo: str, run_id: str, base_sha: str) -> SeriesChanges:
         """Read the paths and the patch of the run's preserved series."""

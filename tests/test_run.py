@@ -399,10 +399,11 @@ def test_an_agent_that_exits_non_zero_after_a_commit_escalates_naming_the_exit_c
     assert world.runner.pushes == []
 
 
-def test_a_series_touching_ci_escalates_with_the_files_and_patch_and_pushes_nothing(
+def test_a_push_github_refuses_for_workflows_escalates_with_the_files_and_patch(
     world: World,
 ) -> None:
-    """The App may not push workflows: the Ticket escalates naming them, patch attached."""
+    """The App lacks `workflows`: the old fallback hands Jeff the files and the patch."""
+    world.runner.script_push_refused_for_workflows()
     world.runner.script_success(
         changed=("src/app.py", ".github/workflows/ci.yml", ".github/workflows/x/y.yaml")
     )
@@ -418,6 +419,9 @@ def test_a_series_touching_ci_escalates_with_the_files_and_patch_and_pushes_noth
     assert "git push failed" not in reason
     assert world.forge.pull_requests() == []
     assert world.runner.pushes == []
+    assert (
+        world.runner.assess_requests == []
+    )  # nothing was pushed, so nothing to review
 
 
 def test_a_series_outside_ci_still_opens_its_pr(world: World) -> None:
@@ -433,6 +437,7 @@ def test_a_patch_too_big_for_a_comment_is_cut_and_attached_whole_as_a_file(
     world: World,
 ) -> None:
     """A huge patch is cut in the comment; the full patch is saved and its path named."""
+    world.runner.script_push_refused_for_workflows()
     world.runner.script_success(
         changed=(".github/workflows/ci.yml",), patch_lines=20_000
     )
