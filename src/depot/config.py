@@ -33,8 +33,17 @@ DEFAULT_HOLD_LABELS = (
     "wontfix",
 )
 
+# CI workflows and local actions (`.github/workflows/**`, `.github/actions/**`) are not here: the Assessor reviews a change to
+# them before any PR exists, and a cleared one is T1-eligible. The rest of `.github/`
+# stays Protected; the Bar's globs have no negation, so it is listed by what it holds.
 DEFAULT_PROTECTED = (
-    ".github/**",
+    ".github/*",
+    ".github/scripts/**",
+    ".github/ISSUE_TEMPLATE/**",
+    ".github/codeql/**",
+    ".github/linters/**",
+    ".github/rulesets/**",
+    ".github/workflow-templates/**",
     "justfile",
     "pyproject.toml",
     "uv.lock",

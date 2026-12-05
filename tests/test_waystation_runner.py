@@ -32,6 +32,7 @@ from depot.runner.base import (
     RunnerError,
     RunStarted,
     SetupFailedError,
+    WorkflowsRefusedError,
 )
 from depot.runner.fake import FAKE_IMAGE
 from depot.runner.waystation import (
@@ -787,7 +788,7 @@ def test_a_push_still_refused_for_workflows_is_retried_once_then_refused_cleanly
     log = tmp_path / "hook.log"
     refuse_workflow_drift(bare, log, always=True)
 
-    with pytest.raises(RunnerError) as refused:
+    with pytest.raises(WorkflowsRefusedError) as refused:
         runner.push("o/r", run_id, str(bare), "depot/5-abc")
 
     assert log.read_text().count("pushed") == 2
@@ -809,3 +810,64 @@ def test_a_series_main_already_has_is_a_clean_refusal_not_an_empty_push(
 
     assert "nothing is left to push" in str(refused.value)
     assert git(bare, "branch", "--list", "depot/5-abc") == ""
+
+
+def test_a_kept_push_leaves_the_series_in_the_host_clone_and_returns_the_tip(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A series still to be reviewed is pushed but not dropped; the tip is what landed."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    bare = bare_copy(tmp_path, remote)
+
+    tip = runner.push("o/r", run_id, str(bare), "depot/5-abc", keep=True)
+
+    clone = tmp_path / "clones" / "o" / "r"
+    assert git(bare, "rev-parse", "depot/5-abc") == tip
+    assert git(clone, "branch", "--list", f"waystation/{run_id}")
+    runner.drop_series("o/r", run_id)
+    assert git(clone, "branch", "--list", f"waystation/{run_id}") == ""
+
+
+def test_a_pushed_branch_can_be_deleted_from_the_remote(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The review's cleanup: the remote loses the branch, the host clone keeps the series."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    bare = bare_copy(tmp_path, remote)
+    runner.push("o/r", run_id, str(bare), "depot/5-abc", keep=True)
+
+    runner.delete_branch("o/r", str(bare), "depot/5-abc")
+
+    clone = tmp_path / "clones" / "o" / "r"
+    assert git(bare, "branch", "--list", "depot/5-abc") == ""
+    assert git(clone, "branch", "--list", f"waystation/{run_id}")
+
+
+def test_a_pushed_branchs_diff_is_per_file_against_the_default_branch(
+    tmp_path: Path, remote: Path
+) -> None:
+    """What the pre-PR Assessor reads: each changed file with its patch and counts."""
+    files = {".github/workflows/nightly.yml": "on: schedule\n", "a b.txt": "x\ny\n"}
+    runner, run_id = run_on_stale_base(tmp_path, remote, files)
+    bare = bare_copy(tmp_path, remote)
+    tip = runner.push("o/r", run_id, str(bare), "depot/5-abc", keep=True)
+
+    diff = runner.branch_diff("o/r", str(bare), "depot/5-abc", tip)
+
+    by_path = {c.path: c for c in diff.files}
+    assert diff.head_sha == tip
+    assert set(by_path) == set(files)
+    assert by_path["a b.txt"].additions == 2
+    assert "+on: schedule" in by_path[".github/workflows/nightly.yml"].patch
+
+
+def test_a_branch_diff_refuses_a_branch_that_is_not_the_reviewed_head(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The review is of one commit; a branch that moved is not it."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    bare = bare_copy(tmp_path, remote)
+    runner.push("o/r", run_id, str(bare), "depot/5-abc", keep=True)
+
+    with pytest.raises(RunnerError, match="is at"):
+        runner.branch_diff("o/r", str(bare), "depot/5-abc", "0" * 40)

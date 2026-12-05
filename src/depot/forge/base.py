@@ -401,6 +401,7 @@ class VerdictRecord(BaseModel):
     major_findings: int
     minor_findings: int
     escalate: bool
+    ci_integrity: str = "not_touched"  # a record from before it existed reads so
 
 
 class DecisionRecord(BaseModel):

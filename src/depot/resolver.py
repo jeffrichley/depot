@@ -9,9 +9,11 @@ here: a resolve is never re-stamped, even when the PR's own diff came out byte-i
 because the Resolver is an agent that edited the code. A resolve that touches a file
 outside the original diff is T2 at once. The check is by file path only; a hunk the
 Resolver added inside a file the PR already changed is left to the Bar and the Assessor,
-who now see the resolved diff whole. A run whose agent exited non-zero, or whose series
-edits CI (Depot's App may not push workflows), is escalated before any push, as for a
-Ticket run (`depot.ciguard`). A failed run, an empty series, a head that moved, or a
+who now see the resolved diff whole. A run whose agent exited non-zero is escalated before any push, as for a Ticket
+run (`depot.ciguard`). A series that edits CI workflows is first pushed to a throwaway
+review branch, since a push to the PR's own branch would run the edited workflows before
+anyone looked; the Assessor reviews it there and the branch is deleted, and only a
+cleared change is force-pushed to the PR (`depot.cireview`). A failed run, an empty series, a head that moved, or a
 third conflict (at most `MAX_RESOLVES` per PR, counted from the resolver comments) goes
 to Jeff as T2.
 """
@@ -29,7 +31,8 @@ from waystation import (
 
 from depot.assessor import RunnerAssessor
 from depot.bar import load_repo_config, run_bar
-from depot.ciguard import abnormal_exit, ci_escalation
+from depot.ciguard import abnormal_exit, ci_edit
+from depot.cireview import review_before_pr, review_branch
 from depot.config import ConfigError, HostConfig
 from depot.forge.base import (
     Forge,
@@ -157,8 +160,19 @@ def _resolve(forge: Forge, runner: Runner, host: HostConfig, head: LanePR) -> No
     )
     result = _checked(runner.resolve(request).result)
     if (
-        reason := ci_escalation(
+        edit := ci_edit(
             runner, ref.repo, result.run_id, result.base_sha, result.preserved
+        )
+    ) is not None and (
+        reason := review_before_pr(
+            forge=forge,
+            runner=runner,
+            host=host,
+            ticket=head.ticket,
+            edit=edit,
+            branch=review_branch(ref.number, result.run_id),
+            delete_when_cleared=True,
+            held_back="the PR's branch was not updated",
         )
     ) is not None:
         raise _Escalate(reason)

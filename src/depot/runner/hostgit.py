@@ -13,7 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from depot.runner.base import RunnerError, SeriesChanges
+from depot.forge.base import FileChange, PullRequestDiff
+from depot.runner.base import RunnerError, SeriesChanges, WorkflowsRefusedError
 
 # Waystation needs a git identity on the host clone, or the run is refused.
 IDENTITY = {"user.name": "depot", "user.email": "depot@users.noreply.github.com"}
@@ -125,7 +126,7 @@ def _refused_for_workflows(error: RunnerError) -> bool:
 
 def _push_onto_default(
     clone: Path, url: str, local: str, branch: str, *flags: str
-) -> None:
+) -> str:
     """Rebase `local` onto the default branch, push it to `branch`; retry once if refused.
 
     A push refused for workflows when the series touches none (the caller has already
@@ -142,23 +143,83 @@ def _push_onto_default(
             if not _refused_for_workflows(error):
                 raise
             if attempt == retried:
-                raise RunnerError(
+                raise WorkflowsRefusedError(
                     f"GitHub refused the push of `{branch}`: its `.github/workflows` "
                     "files differ from the default branch's even after rebasing onto "
                     f"it twice; the series is on `{local}` in the host clone"
                 ) from None
         else:
-            return
+            return _git(clone, "rev-parse", spec.split(":", maxsplit=1)[0])
+    raise AssertionError(
+        "unreachable"
+    )  # pragma: no cover - the last try returns or raises
 
 
-def push_run(clone: Path, url: str, run_id: str, branch: str) -> None:
+def push_run(
+    clone: Path, url: str, run_id: str, branch: str, *, keep: bool = False
+) -> str:
     """Push `waystation/<run_id>`, rebased onto the default branch, to `branch` on `url`.
 
-    Drops the local ref afterwards.
+    Returns the pushed tip. Drops the local ref afterwards unless `keep`.
     """
     local = f"waystation/{run_id}"
-    _push_onto_default(clone, url, local, branch)
-    _git(clone, "branch", "-D", local)
+    tip = _push_onto_default(clone, url, local, branch)
+    if not keep:
+        _git(clone, "branch", "-D", local)
+    return tip
+
+
+def delete_remote_branch(clone: Path, url: str, branch: str) -> None:
+    """Delete `branch` on `url`."""
+    _git(clone, "push", "--quiet", url, "--delete", f"refs/heads/{branch}")
+
+
+def drop_series(clone: Path, run_id: str) -> None:
+    """Drop `waystation/<run_id>` from the host clone."""
+    _git(clone, "branch", "-D", f"waystation/{run_id}")
+
+
+def fetch_branch_head(clone: Path, url: str, branch: str, sha: str) -> None:
+    """Fetch `branch` into the clone, refusing if it is not exactly `sha`."""
+    _git(clone, "fetch", "--quiet", url, f"refs/heads/{branch}")
+    head = _git(clone, "rev-parse", "FETCH_HEAD")
+    if head != sha:
+        raise RunnerError(f"branch `{branch}` is at {head[:12]}, not {sha[:12]}")
+
+
+def _file_change(chunk: str) -> FileChange:
+    header = chunk.splitlines()[0]  # `diff --git a/<path> b/<path>`, no renames
+    both = header.removeprefix("diff --git ")
+    size = (len(both) - len("a/ b/")) // 2  # the same path on both sides
+    path = both[2 : 2 + size]
+    lines = chunk.splitlines()
+    binary = any(
+        line.startswith(("Binary files", "GIT binary patch")) for line in lines
+    )
+    return FileChange(
+        path=path,
+        patch=chunk,
+        binary=binary,
+        additions=sum(
+            1 for x in lines if x.startswith("+") and not x.startswith("+++")
+        ),
+        deletions=sum(
+            1 for x in lines if x.startswith("-") and not x.startswith("---")
+        ),
+    )
+
+
+def branch_diff(clone: Path, url: str, branch: str, head_sha: str) -> PullRequestDiff:
+    """`branch` (which must be `head_sha`) against the default branch, per file."""
+    tip = fetch_default_branch(clone, url)
+    fetch_branch_head(clone, url, branch, head_sha)
+    text = _git(
+        clone, "diff", "--no-color", "--no-renames", "--binary", f"{tip}...{head_sha}"
+    )
+    chunks = [f"diff --git {c}" for c in text.split("diff --git ")[1:]] if text else []
+    return PullRequestDiff(
+        head_sha=head_sha, files=tuple(_file_change(c) for c in chunks)
+    )
 
 
 def series_changes(clone: Path, run_id: str, base_sha: str) -> SeriesChanges:
@@ -187,14 +248,13 @@ def force_push_run(
     drops the local ref.
     """
     local = f"waystation/{run_id}"
-    _push_onto_default(
+    tip = _push_onto_default(
         clone,
         url,
         local,
         branch,
         f"--force-with-lease=refs/heads/{branch}:{expect_sha}",
     )
-    tip = _git(clone, "rev-parse", f"refs/heads/{local}")
     _git(clone, "branch", "-D", local)
     return tip
 

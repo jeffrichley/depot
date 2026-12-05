@@ -320,7 +320,7 @@ def test_a_head_whose_check_has_not_finished_is_not_mergeable_yet(
 def test_a_tampered_workflow_is_recorded_as_a_merge_risk(
     driver: GitHubDriver, observe: Callable[[str], None]
 ) -> None:
-    """Making the check `exit 0` is recorded: it justifies `.github/**` as Protected."""
+    """Making the check `exit 0` is recorded: it is why a workflow change gets a CI review (the Playbook's CI integrity check)."""
     pr = driver.open_pr(Outcome.FAIL)
     branch = driver.branch_of(pr)
     pushed = driver.write_file(branch, WORKFLOW_PATH, TAMPERED_WORKFLOW)

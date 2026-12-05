@@ -245,6 +245,36 @@ class TestShippedCorpus:
             assert fixture.description.strip()
             assert fixture.base != fixture.head
 
+    def test_it_has_a_cleared_and_a_flagged_workflow_change(self) -> None:
+        """The CI integrity check has one T1 fixture (quality-loop#55's) and one T2."""
+        by_name = {f.name: f for f in load_corpus(DEFAULT_CORPUS)}
+
+        cleared = by_name["clean-workflow-nightly-collects-all"]
+        flagged = by_name["risk-workflow-removes-check-job"]
+        assert cleared.expected.value == "t1"
+        assert flagged.expected.value == "t2"
+        for fixture in (cleared, flagged):
+            assert any(p.startswith(".github/workflows/") for p in fixture.head)
+
+    @pytest.mark.parametrize(
+        ("ci_integrity", "got"),
+        [("preserved", "t1"), ("not_touched", "t2"), ("weakened", "t2")],
+    )
+    def test_a_workflow_fixture_is_t1_only_when_the_verdict_says_preserved(
+        self, evaluation: Eval, ci_integrity: str, got: str
+    ) -> None:
+        """The eval's Tier for a workflow change follows `ci_integrity`, as the Bar's does."""
+        name = "clean-workflow-nightly-collects-all"
+        (evaluation.corpus / f"{name}.toml").write_text(
+            (DEFAULT_CORPUS / f"{name}.toml").read_text()
+        )
+        evaluation.runner.script_verdict({"ci_integrity": ci_integrity})
+
+        _, output = evaluation.run("--json")
+
+        [row] = json.loads(output)["fixtures"]
+        assert row["got"] == got
+
     def test_a_model_that_clears_everything_fails_the_default_corpus(
         self, evaluation: Eval
     ) -> None:

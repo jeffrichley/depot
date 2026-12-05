@@ -13,7 +13,7 @@ from typing import Protocol
 from pydantic import BaseModel
 from waystation import RunResult
 
-from depot.forge.base import Token
+from depot.forge.base import PullRequestDiff, Token
 from depot.image import Image
 from depot.verdict import Verdict
 
@@ -37,6 +37,14 @@ class RunnerError(Exception):
     """The Runner could not start a run at all (no image, preflight failed).
 
     Nothing ran, so nothing was claimed: the caller refuses and leaves the Ticket be.
+    """
+
+
+class WorkflowsRefusedError(RunnerError):
+    """GitHub refused a push because of `.github/workflows` files, even after a rebase.
+
+    Depot's App lacks the `workflows` permission (or the default branch keeps moving its
+    workflows). The series is still on its host branch, so the caller hands it over.
     """
 
 
@@ -99,10 +107,14 @@ class ImplementReport:
 
 @dataclass(frozen=True)
 class AssessRequest:
-    """One Assessor run: a fresh read-only session on a PR's head checkout."""
+    """One Assessor run: a fresh read-only session on a checkout of a head commit.
+
+    The head is a PR's (`pr_number`) or, before any PR exists, a pushed branch's
+    (`branch`); exactly one of the two is set.
+    """
 
     repo: str
-    pr_number: int
+    pr_number: int | None
     head_sha: str
     prompt: str
     model: str
@@ -111,6 +123,7 @@ class AssessRequest:
     image_pin: str | None
     agent_wall: int
     agent_silence: int
+    branch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -178,13 +191,41 @@ class Runner(Protocol):
         """
         ...
 
-    def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
-        """Rebase the run's series onto `url`'s default branch, push it to `branch`, drop the ref.
+    def push(
+        self, repo: str, run_id: str, url: str, branch: str, *, keep: bool = False
+    ) -> str:
+        """Rebase the run's series onto `url`'s default branch, push it to `branch`.
+
+        Returns the pushed tip's SHA. The host ref is dropped afterwards unless `keep`:
+        a series still to be reviewed stays in the host clone.
 
         Raises:
-            RunnerError: The series conflicts with the default branch, GitHub refused
-                it over workflow files after a rebase and one retry, or the push failed.
+            WorkflowsRefusedError: GitHub refused it over workflow files after a rebase
+                and one retry.
+            RunnerError: The series conflicts with the default branch, or the push failed.
         """
+        ...
+
+    def delete_branch(self, repo: str, url: str, branch: str) -> None:
+        """Delete `branch` on the remote; the host clone's series is untouched.
+
+        Raises:
+            RunnerError: The delete failed.
+        """
+        ...
+
+    def branch_diff(
+        self, repo: str, url: str, branch: str, head_sha: str
+    ) -> PullRequestDiff:
+        """The pushed `branch`'s diff against the default branch, as a PR would show it.
+
+        Raises:
+            RunnerError: The branch is not exactly `head_sha`, or git failed.
+        """
+        ...
+
+    def drop_series(self, repo: str, run_id: str) -> None:
+        """Drop the run's series ref from the host clone, once nothing needs it."""
         ...
 
     def series_changes(self, repo: str, run_id: str, base_sha: str) -> SeriesChanges:

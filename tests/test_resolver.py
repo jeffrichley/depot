@@ -244,12 +244,13 @@ def test_a_resolver_whose_agent_exited_non_zero_escalates_without_pushing(
     assert not world.forge.is_marked_resolved(pr)
 
 
-def test_a_resolve_that_edits_ci_escalates_with_the_patch_and_pushes_nothing(
+def test_a_resolve_that_edits_ci_and_cannot_be_reviewed_escalates_with_the_patch(
     world: WatchWorld,
 ) -> None:
-    """The App may not push workflows: the PR goes to Jeff naming them, patch attached."""
+    """No usable review: the PR goes to Jeff naming the workflow, patch attached."""
     pr = open_pr(world, DOCS)
     conflict(world, pr)
+    world.runner.script_assess_unavailable("no image")
     world.runner.script_resolve(changed=("docs/a.md", ".github/workflows/ci.yml"))
 
     world.watch(polls=1)
@@ -268,6 +269,7 @@ def test_a_resolve_patch_too_big_for_a_comment_is_attached_whole(
     """The comment is cut; the full patch is a saved file whose path it names."""
     pr = open_pr(world, DOCS)
     conflict(world, pr)
+    world.runner.script_push_refused_for_workflows()
     world.runner.script_resolve(
         changed=(".github/workflows/ci.yml",), patch_lines=20_000
     )

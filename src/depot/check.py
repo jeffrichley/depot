@@ -121,6 +121,27 @@ def _ticket_label(
     )
 
 
+def _workflows_permission(
+    forge: Forge, repo: str, add: Callable[[str, Status, str], None]
+) -> None:
+    """Warn when the App cannot push workflow files: reviewed CI changes would be refused."""
+    try:
+        granted = forge.write_token(repo).permissions.get("workflows")
+    except ForgeError:
+        return  # `app installed` already said what is wrong
+    if granted == "write":
+        add("workflows permission", Status.OK, "")
+        return
+    add(
+        "workflows permission",
+        Status.WARN,
+        "the App lacks the `workflows` permission, so GitHub refuses any push that "
+        "changes `.github/workflows`; Depot falls back to escalating such a change "
+        "with its patch. Grant `workflows: write` to the App to let the Assessor "
+        "review these changes instead.",
+    )
+
+
 def _check_repo(repo: str, forge: Forge) -> list[CheckResult]:
     results: list[CheckResult] = []
 
@@ -136,6 +157,7 @@ def _check_repo(repo: str, forge: Forge) -> list[CheckResult]:
         add("app installed", Status.FAIL, str(error))
         return results
     add("app installed", Status.OK)
+    _workflows_permission(forge, repo, add)
 
     try:
         forge.sandbox_token(repo)

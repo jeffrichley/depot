@@ -8,11 +8,13 @@ uv run depot --version
 just check   # the gate
 ```
 
-`depot check [--config FILE] [--json]` validates the host config (`--config`, `DEPOT_CONFIG`, else `~/.config/depot/config.toml`), each repo's `depot.toml`, App tokens and Gate config; exit 0/1/2. Credentials are env-only: `DEPOT_APP_ID` and `DEPOT_APP_PRIVATE_KEY` (PEM or base64) or `DEPOT_APP_PRIVATE_KEY_FILE`. `just contract` runs the Forge contract suite live against the proving-ground repo (outside the gate).
+`depot check [--config FILE] [--json]` validates the host config (`--config`, `DEPOT_CONFIG`, else `~/.config/depot/config.toml`), each repo's `depot.toml`, App tokens (a warning when the App lacks the `workflows` permission) and Gate config; exit 0/1/2. Credentials are env-only: `DEPOT_APP_ID` and `DEPOT_APP_PRIVATE_KEY` (PEM or base64) or `DEPOT_APP_PRIVATE_KEY_FILE`. `just contract` runs the Forge contract suite live against the proving-ground repo (outside the gate).
 
 `depot status [--repo R] [--since 30d] [--json] [--exit-code]` shows the host (daemon, image, last poll, Limit wait, webhook), running Tickets, what waits on Jeff with its GitHub action, each Merge lane and per-Tier counts. It reads GitHub and Docker directly, so it works with the daemon down. Exit 0, 1 with `--exit-code` when something waits on Jeff, 2 on invalid config or options.
 
 `depot export --since <ISO date> [--repo R]` prints per-PR history as JSON lines (one `kind` per record, each with a `schema_version`) for quality-loop: tier and deciding path, the Assessor's verdict enums, strikes, escalation outcome, plus Pause events, the Watch list and tier counts. `--since` is absolute (not `30d`); output is deterministic; exit 1 with no output when GitHub can't be read. Schema, nulls and the why-comment's `depot:decision` marker: `docs/export-schema.md`.
+
+Agents may change CI workflows, and the Assessor reviews the change before any workflow runs (`docs/ci-review.md`): the series is pushed to a branch with no PR, judged on the Playbook's CI integrity check, and only a cleared change gets its PR. A flagged one is deleted from GitHub and goes to Jeff with the reasons and the patch.
 
 Onboarding a repo: observe first. Put `auto_merge = false` in its `depot.toml` and create its `ready-for-agent` label (Depot claims only issues with it). Every PR then goes to Jeff as T2, and the Assessor judges every one (a Protected path or suppression included), its verdict recorded. `depot status` shows `agreed X of Y` per repo over its last 30 Depot PRs (the Assessor's T1 merged unchanged by Jeff, or its T2 that Jeff changed or closed); at about 10 agreements, set `auto_merge = true`. The code default stays `true`; `depot check` warns on a repo with it on and fewer than 10 agreements, and on one with no `ready-for-agent` label.
 
