@@ -156,8 +156,8 @@ def select(
     )
 
 
-def _gather(repo: str, forge: Forge) -> RepoFacts:
-    """Read one repo's facts, or raise what makes it unworkable."""
+def _guard(repo: str, forge: Forge) -> None:
+    """Pass a workable repo; raise what makes it unworkable."""
     text = forge.read_depot_toml(repo)
     if text is None:
         raise _UnworkableError(
@@ -170,6 +170,11 @@ def _gather(repo: str, forge: Forge) -> RepoFacts:
     report = forge.verify_gate_config(repo)
     if not report.ok:
         raise _UnworkableError(RepoSkipReason.GATE_UNSOUND, "; ".join(report.problems))
+
+
+def _gather(repo: str, forge: Forge) -> RepoFacts:
+    """Read one repo's facts, or raise what makes it unworkable."""
+    _guard(repo, forge)
     heads = 0
     if forge.pause_issue(repo) is None:  # a Paused repo's lane is stopped
         heads = sum(1 for entry in forge.lane_queue(repo) if entry.merging)
@@ -181,6 +186,30 @@ class _UnworkableError(Exception):
         super().__init__(detail)
         self.reason = reason
         self.detail = detail
+
+
+def _skip_of(repo: str, error: _UnworkableError | ForgeError) -> RepoSkip:
+    """The skip an error means for `repo`."""
+    if isinstance(error, _UnworkableError):
+        return RepoSkip(repo=repo, reason=error.reason, detail=error.detail)
+    if isinstance(error, AppNotInstalledError):
+        return RepoSkip(
+            repo=repo, reason=RepoSkipReason.APP_NOT_INSTALLED, detail=str(error)
+        )
+    return RepoSkip(repo=repo, reason=RepoSkipReason.FORGE_ERROR, detail=str(error))
+
+
+def repo_skip(repo: str, forge: Forge) -> RepoSkip | None:
+    """Why `repo` cannot be worked now (no App, no or bad depot.toml, unsound Gate), else None.
+
+    The start guard `depot watch`, `depot status` and `build_plan` share, so a repo
+    skipped by one is skipped by all.
+    """
+    try:
+        _guard(repo, forge)
+    except (_UnworkableError, ForgeError) as error:
+        return _skip_of(repo, error)
+    return None
 
 
 def build_plan(
@@ -200,24 +229,8 @@ def build_plan(
     for repo in host.repos:
         try:
             facts[repo] = _gather(repo, forge)
-        except _UnworkableError as error:
-            repos_skipped.append(
-                RepoSkip(repo=repo, reason=error.reason, detail=error.detail)
-            )
-        except AppNotInstalledError as error:
-            repos_skipped.append(
-                RepoSkip(
-                    repo=repo,
-                    reason=RepoSkipReason.APP_NOT_INSTALLED,
-                    detail=str(error),
-                )
-            )
-        except ForgeError as error:
-            repos_skipped.append(
-                RepoSkip(
-                    repo=repo, reason=RepoSkipReason.FORGE_ERROR, detail=str(error)
-                )
-            )
+        except (_UnworkableError, ForgeError) as error:
+            repos_skipped.append(_skip_of(repo, error))
     return select(
         host,
         facts,

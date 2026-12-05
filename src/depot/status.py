@@ -5,8 +5,9 @@ never the daemon: it works with the daemon down. Six sections: the host, running
 Tickets, what waits on Jeff, each Merge lane, per-Tier counts over a window, and how
 often the Assessor's verdict matched Jeff's action (observe first, `agreement.py`).
 
-A repo the Forge cannot read is reported in `errors` and left out of the other
-sections; one broken repo never hides the rest.
+A repo Depot cannot work (no App, no or bad `depot.toml`, unsound Gate) is listed in
+`skipped` with its reason; one the Forge cannot read mid-way is reported in `errors`.
+Either is left out of the other sections; one broken repo never hides the rest.
 """
 
 import fcntl
@@ -29,6 +30,7 @@ from depot.forge.base import (
     ticket_of_branch,
 )
 from depot.hoststate import HostState
+from depot.selector import RepoSkip, repo_skip
 
 DEFAULT_WINDOW = timedelta(days=30)
 _SINCE = re.compile(r"^(\d+)([hdw])$")
@@ -130,6 +132,7 @@ class Status(_Model):
     lanes: tuple[LaneRow, ...]
     counts: tuple[RepoCountsRow, ...]
     agreement: tuple[Agreement, ...]
+    skipped: tuple[RepoSkip, ...]
     errors: tuple[str, ...]
 
     @property
@@ -294,8 +297,12 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
     lanes: list[LaneRow] = []
     counts: list[RepoCountsRow] = []
     agreed: list[Agreement] = []
+    skipped: list[RepoSkip] = []
     errors: list[str] = []
     for repo in host.repos:
+        if (skip := repo_skip(repo, forge)) is not None:
+            skipped.append(skip)  # Depot does not work it; the daemon retries each poll
+            continue
         try:
             r, w, ln, c, a = _repo_status(forge, repo, now, window)
         except ForgeError as error:
@@ -330,5 +337,6 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
         lanes=tuple(lanes),
         counts=tuple(counts),
         agreement=tuple(agreed),
+        skipped=tuple(skipped),
         errors=tuple(errors),
     )
