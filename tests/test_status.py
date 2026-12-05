@@ -355,6 +355,7 @@ def judged_pr(
     merged_by: str = "jeffrichley",
     human_commits: int = 0,
     path: DecidingPath = DecidingPath.AUTO_MERGE_OFF,
+    script_rules_fired: bool | None = None,
 ) -> PullRequestRef:
     """A merged Depot PR that the Assessor judged `verdict`, that Jeff then acted on."""
     pr = world.forge.add_merged_pr(
@@ -372,6 +373,7 @@ def judged_pr(
             path=path,
             classified_sha="a" * 40,
             assessed_tier=verdict,
+            script_rules_fired=script_rules_fired,
         ),
     )
     return pr
@@ -434,6 +436,18 @@ def test_a_t2_verdict_jeff_merged_unchanged_disagrees(world: WatchWorld) -> None
     row = agreement(world)
 
     assert (row["agreed"], row["judged"]) == (0, 1)
+
+
+def test_a_verdict_on_a_pr_script_rules_made_t2_anyway_counts(
+    world: WatchWorld,
+) -> None:
+    """Observe mode judges a Protected-path PR too, and Jeff's action is compared."""
+    judged_pr(world, 11, Tier.T1, script_rules_fired=True)
+    judged_pr(world, 12, Tier.T2, human_commits=1, script_rules_fired=True)
+
+    row = agreement(world)
+
+    assert (row["agreed"], row["judged"]) == (2, 2)
 
 
 def test_prs_jeff_did_not_act_on_or_with_no_verdict_do_not_count(

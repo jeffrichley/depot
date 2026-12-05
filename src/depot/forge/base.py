@@ -421,6 +421,9 @@ class DecisionRecord(BaseModel):
 
     attempts: int | None = None  # Assessor tries used: 2 means the retry ran
     timed_out: bool = False
+    # A rule besides `auto_merge = false` fired (Protected path, suppression, Pause...),
+    # so the PR was T2 anyway. None: a record from before this was kept.
+    script_rules_fired: bool | None = None
 
     @property
     def verdict_tier(self) -> Tier | None:

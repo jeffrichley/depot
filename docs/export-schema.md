@@ -6,7 +6,7 @@ depot export --since <ISO date> [--repo <owner/name>] [--config FILE]
 
 JSON lines on stdout, one record per line, for `jeffrichley/quality-loop`'s nightly collection. Run it with GitHub credentials in the environment and the host config (the Watch list) on disk, like `depot status`.
 
-**Current `schema_version`: 1.** Every record carries it. A change to a record's fields (adding, removing, renaming or re-typing one, or changing what a value means) bumps it; a reader should refuse a version it does not know.
+**Current `schema_version`: 2.** (2 added `script_rules_fired` to `pull_request`.) Every record carries it. A change to a record's fields (adding, removing, renaming or re-typing one, or changing what a value means) bumps it; a reader should refuse a version it does not know.
 
 ## Options
 
@@ -75,7 +75,8 @@ Tier and how it was reached
 | --- | --- |
 | `tier` | `t0`, `t1`, `t2`: the Tier label, or `null` while the Bar has not classified the PR (it cannot merge) |
 | `tier_marked` | `false` when `tier` is `null` |
-| `deciding_path` | The rule that settled the Tier: `pause`, `auto_merge_off`, `edited_ticket`, `no_files`, `protected_path`, `suppression`, `t0_rule`, `assessor`, `fail_closed`. With several rules stacked, the first that fired (in that order, up to `suppression`). Under `auto_merge_off` alone, the Assessor still judged, so `verdict` is set while `tier` stays `t2` |
+| `deciding_path` | The rule that settled the Tier: `pause`, `auto_merge_off`, `edited_ticket`, `no_files`, `protected_path`, `suppression`, `t0_rule`, `assessor`, `fail_closed`. With several rules stacked, the first that fired (in that order, up to `suppression`). Under `auto_merge_off` (observe mode) the Assessor judges every unpaused PR whatever else fired, so `verdict` is set while `tier` stays `t2` |
+| `script_rules_fired` | A rule besides `auto_merge = false` fired (Protected path, suppression, edited Ticket, no files, Pause), so the PR was T2 anyway. Lets a report separate PRs the Assessor alone would have judged from those a script rule held. `null` for a decision from before it was kept |
 | `playbook_sha`, `model` | Only when the Assessor judged |
 | `image_tag` | The Sandbox image of the run |
 | `classified_sha` | The head the Tier holds for |
@@ -111,8 +112,8 @@ Outcome
 
 Depot keeps no database; the Assessor's verdict was prose in the why-comment until the **decision marker** (below) was added. So:
 
-- A PR classified before the marker existed, or one the Bar never ran on, has `null` `deciding_path`, `playbook_sha`, `model`, `image_tag`, `verdict`, `assessor_attempts`, `assessor_timed_out`. Its `classified_sha` is still read from the older `depot:classified` mark when there is one.
-- `verdict` is also `null` when no rule needed the Assessor (T0, Protected path, suppression, Pause, edited Ticket) or it failed closed (`deciding_path` says which); `playbook_sha` and `model` are then `null` too.
+- A PR classified before the marker existed, or one the Bar never ran on, has `null` `deciding_path`, `playbook_sha`, `model`, `image_tag`, `verdict`, `assessor_attempts`, `assessor_timed_out`, `script_rules_fired`. Its `classified_sha` is still read from the older `depot:classified` mark when there is one.
+- `verdict` is also `null` when no rule needed the Assessor (T0, Protected path, suppression, Pause, edited Ticket, with `auto_merge = true`; under `auto_merge = false` only a Pause skips it) or it failed closed (`deciding_path` says which); `playbook_sha` and `model` are then `null` too.
 - `struck_at` is `null` when the label's event is beyond what GitHub keeps.
 - Nothing is backfilled: re-run nothing, old PRs stay `null`.
 
@@ -121,7 +122,7 @@ Depot keeps no database; the Assessor's verdict was prose in the why-comment unt
 The Bar writes, after the why-comment's text, one line:
 
 ```
-<!-- depot:decision {"tier":"t1","path":"assessor","classified_sha":"...","playbook_sha":"...","model":"...","image_tag":"...","verdict":{...},"attempts":1,"timed_out":false} -->
+<!-- depot:decision {"tier":"t1","path":"assessor","classified_sha":"...","playbook_sha":"...","model":"...","image_tag":"...","verdict":{...},"attempts":1,"timed_out":false,"assessed_tier":"t1","script_rules_fired":false} -->
 ```
 
-It holds the Bar's `DecisionRecord`: `tier`, `path` (the `deciding_path` values), `classified_sha`, `playbook_sha`, `model`, `image_tag`, `verdict` (the enums above, with `blocker_findings`, `major_findings`, `minor_findings` counts and `escalate`), `attempts`, `timed_out`. It is one line of JSON with `>` escaped, so it cannot close the comment. A re-stamp of the why-comment keeps it; a marker that does not parse reads as none. Only the GitHub adapter reads or writes it (ADR 0001); the export reads it through the Forge's `read_decision`/`pull_history`.
+It holds the Bar's `DecisionRecord`: `tier`, `path` (the `deciding_path` values), `classified_sha`, `playbook_sha`, `model`, `image_tag`, `verdict` (the enums above, with `blocker_findings`, `major_findings`, `minor_findings` counts and `escalate`), `attempts`, `timed_out`, `assessed_tier` (the Tier the Assessor's own verdict gave, kept apart from `tier` under `auto_merge = false`; absent when it gave none), `script_rules_fired` (see above). It is one line of JSON with `>` escaped, so it cannot close the comment. A re-stamp of the why-comment keeps it; a marker that does not parse reads as none. Only the GitHub adapter reads or writes it (ADR 0001); the export reads it through the Forge's `read_decision`/`pull_history`.

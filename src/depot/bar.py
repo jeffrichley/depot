@@ -116,6 +116,9 @@ class Decision:
     files: tuple[FileVerdict, ...]
     path: DecidingPath
     assessment: Assessment | None = None  # set only when the Assessor was asked
+    # A rule other than `auto_merge = false` fired (Pause included): the PR would be T2
+    # without the observe brake too.
+    script_rules_fired: bool = False
 
 
 @lru_cache(maxsize=256)
@@ -232,13 +235,19 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
 
     The Pause check comes first: while `paused` (the Pause issue's URL) is set, every
     PR is T2 and says so, with no other rule or the Assessor consulted. With
-    `auto_merge = false` as the only rule fired, the PR is still T2 but the Assessor is
-    consulted, so its verdict is recorded (observe first).
+    `auto_merge = false` (observe first), the PR is T2 whatever else fired, but the
+    Assessor is consulted on every unpaused PR, so its verdict is recorded for
+    `depot status` to compare with Jeff's action. The Decision says whether script
+    rules fired too, so a report can tell the two apart.
     """
     files = tuple(classify_file(change, config) for change in diff.files)
     if paused is not None:
         return Decision(
-            Tier.T2, (f"repo is Paused: {paused}",), files, DecidingPath.PAUSE
+            Tier.T2,
+            (f"repo is Paused: {paused}",),
+            files,
+            DecidingPath.PAUSE,
+            script_rules_fired=True,
         )
     # Each reason with the rule that raised it; the first one fired names the path.
     fired: list[tuple[DecidingPath, str]] = []
@@ -266,8 +275,15 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         and all(f.category is Category.T0 for f in files)
         and lines <= config.t0_max_lines
     )
-    if fired and (is_t0 or any(p is not DecidingPath.AUTO_MERGE_OFF for p, _ in fired)):
-        return Decision(Tier.T2, tuple(r for _, r in fired), files, fired[0][0])
+    script_fired = any(p is not DecidingPath.AUTO_MERGE_OFF for p, _ in fired)
+    if fired and config.auto_merge:
+        return Decision(
+            Tier.T2,
+            tuple(r for _, r in fired),
+            files,
+            fired[0][0],
+            script_rules_fired=script_fired,
+        )
     if is_t0 and not fired:
         return Decision(
             Tier.T0,
@@ -277,14 +293,22 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         )
     verdict = assessor.assess(pr, diff)
     if fired:
-        # Observe first: only `auto_merge = false` holds it back, so the Assessor still
-        # judges it and its Tier is recorded for `depot status` to compare with Jeff's.
+        # Observe first: `auto_merge = false` holds it back (`fired[0]`, since it is
+        # checked first), and the Assessor judges it whatever else fired, so its Tier
+        # is recorded for `depot status` to compare with Jeff's.
         reasons = (
             *(r for _, r in fired),
             f"the Assessor would give {verdict.tier.value.upper()}",
             *verdict.reasons,
         )
-        return Decision(Tier.T2, reasons, files, DecidingPath.AUTO_MERGE_OFF, verdict)
+        return Decision(
+            Tier.T2,
+            reasons,
+            files,
+            DecidingPath.AUTO_MERGE_OFF,
+            verdict,
+            script_rules_fired=script_fired,
+        )
     path = DecidingPath.FAIL_CLOSED if verdict.fail_closed else DecidingPath.ASSESSOR
     return Decision(verdict.tier, verdict.reasons, files, path, verdict)
 
@@ -315,6 +339,7 @@ def decision_record(
         assessed_tier=judged.tier if judged and not judged.fail_closed else None,
         attempts=judged.attempts if judged else None,
         timed_out=judged.timed_out if judged else False,
+        script_rules_fired=decision.script_rules_fired,
     )
 
 

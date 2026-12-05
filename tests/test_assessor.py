@@ -290,3 +290,41 @@ def test_a_t2_verdict_under_auto_merge_false_is_recorded_as_t2(world: World) -> 
     )
     assert decision is not None
     assert decision.verdict_tier is Tier.T2
+
+
+def test_observe_mode_judges_a_pr_a_protected_path_already_made_t2(
+    world: World,
+) -> None:
+    """Observe first: a Protected path does not skip the Assessor; its T1 is recorded."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    world.forge.script_diff(
+        FileChange(path="justfile", additions=1, patch="@@\n+secret_diff_line")
+    )
+    world.runner.script_verdict()
+
+    world.run()
+
+    decision = world.forge.read_decision(
+        PullRequestRef(repo=REPO, number=pr_of(world).number)
+    )
+    assert tier(world) is Tier.T2
+    assert "Protected path" in why(world)
+    assert decision is not None
+    assert decision.verdict_tier is Tier.T1
+    assert decision.script_rules_fired is True
+
+
+def test_observe_mode_with_no_script_rule_records_that_none_fired(
+    world: World,
+) -> None:
+    """The brake alone is not a script rule: the record says so."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    world.runner.script_verdict()
+
+    world.run()
+
+    decision = world.forge.read_decision(
+        PullRequestRef(repo=REPO, number=pr_of(world).number)
+    )
+    assert decision is not None
+    assert decision.script_rules_fired is False

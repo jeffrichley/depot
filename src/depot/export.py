@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from depot.forge.base import Forge, PauseEvent, PullHistory, Strike, Tier, TierCounts
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def parse_since(text: str) -> datetime:
@@ -128,6 +128,7 @@ class PullRequestRecord(_Record):
     verdict: Verdict | None
     assessor_attempts: int | None
     assessor_timed_out: bool | None
+    script_rules_fired: bool | None
     strikes: tuple[StrikeRecord, ...]
     escalated_at: datetime | None
     commits_after_escalation: int | None
@@ -190,6 +191,7 @@ def pull_request_record(history: PullHistory) -> PullRequestRecord:
         ),
         assessor_attempts=decision.attempts if decision else None,
         assessor_timed_out=decision.timed_out if decision else None,
+        script_rules_fired=decision.script_rules_fired if decision else None,
         strikes=tuple(_strike(s) for s in history.strikes),
         escalated_at=history.escalated_at,
         commits_after_escalation=history.commits_after_escalation,
