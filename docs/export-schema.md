@@ -6,7 +6,7 @@ depot export --since <ISO date> [--repo <owner/name>] [--config FILE]
 
 JSON lines on stdout, one record per line, for `jeffrichley/quality-loop`'s nightly collection. Run it with GitHub credentials in the environment and the host config (the Watch list) on disk, like `depot status`.
 
-**Current `schema_version`: 2.** (2 added `script_rules_fired` to `pull_request`.) Every record carries it. A change to a record's fields (adding, removing, renaming or re-typing one, or changing what a value means) bumps it; a reader should refuse a version it does not know.
+**Current `schema_version`: 3.** (2 added `script_rules_fired` to `pull_request`; 3 added `verdict.ci_integrity`.) Every record carries it. A change to a record's fields (adding, removing, renaming or re-typing one, or changing what a value means) bumps it; a reader should refuse a version it does not know.
 
 ## Options
 
@@ -95,6 +95,7 @@ Verdict (`null` unless the Assessor returned a usable verdict)
 | `verdict.complexity` | `low`, `medium`, `high` |
 | `verdict.findings` | `{blocker, major, minor}` counts |
 | `verdict.escalate` | The Assessor asked for T2 |
+| `verdict.ci_integrity` | `not_touched` (no workflow file changed), `preserved`, `weakened` (the Playbook's CI integrity check). A decision from before it existed reads `not_touched` |
 | `assessor_attempts` | Tries used: 2 means the retry ran (`null` when the Assessor was not asked) |
 | `assessor_timed_out` | The run timed out (`null` when the Assessor was not asked) |
 
@@ -125,4 +126,4 @@ The Bar writes, after the why-comment's text, one line:
 <!-- depot:decision {"tier":"t1","path":"assessor","classified_sha":"...","playbook_sha":"...","model":"...","image_tag":"...","verdict":{...},"attempts":1,"timed_out":false,"assessed_tier":"t1","script_rules_fired":false} -->
 ```
 
-It holds the Bar's `DecisionRecord`: `tier`, `path` (the `deciding_path` values), `classified_sha`, `playbook_sha`, `model`, `image_tag`, `verdict` (the enums above, with `blocker_findings`, `major_findings`, `minor_findings` counts and `escalate`), `attempts`, `timed_out`, `assessed_tier` (the Tier the Assessor's own verdict gave, kept apart from `tier` under `auto_merge = false`; absent when it gave none), `script_rules_fired` (see above). It is one line of JSON with `>` escaped, so it cannot close the comment. A re-stamp of the why-comment keeps it; a marker that does not parse reads as none. Only the GitHub adapter reads or writes it (ADR 0001); the export reads it through the Forge's `read_decision`/`pull_history`.
+It holds the Bar's `DecisionRecord`: `tier`, `path` (the `deciding_path` values), `classified_sha`, `playbook_sha`, `model`, `image_tag`, `verdict` (the enums above, with `blocker_findings`, `major_findings`, `minor_findings` counts, `escalate` and `ci_integrity`), `attempts`, `timed_out`, `assessed_tier` (the Tier the Assessor's own verdict gave, kept apart from `tier` under `auto_merge = false`; absent when it gave none), `script_rules_fired` (see above). It is one line of JSON with `>` escaped, so it cannot close the comment. A re-stamp of the why-comment keeps it; a marker that does not parse reads as none. Only the GitHub adapter reads or writes it (ADR 0001); the export reads it through the Forge's `read_decision`/`pull_history`.

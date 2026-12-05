@@ -25,7 +25,7 @@ What `depot watch` sleeps on between polls. A signed webhook only triggers it, s
 _Avoid_: push notification, event source
 
 **Runner**:
-Depot's one door to waystation and to git on the host: it runs an agent in a sandbox, reads what the run changed, and pushes the result rebased onto the latest default branch (a push GitHub refuses over drifted workflow files fails with a reason). A patch too big for one comment is saved whole as a file on the host.
+Depot's one door to waystation and to git on the host: it runs an agent in a sandbox, reads what the run changed, and pushes the result rebased onto the latest default branch (a push GitHub refuses over workflow files, after a rebase and one retry, fails as a distinct error the callers hand over to Jeff). A patch too big for one comment is saved whole as a file on the host.
 _Avoid_: executor, worker
 
 **Watch list**:
@@ -50,12 +50,16 @@ A pull request the **Bar** has not yet given a **Tier**: no Tier, no needs-jeff,
 _Avoid_: pending, born T2
 
 **Protected path**:
-A path whose change always makes a pull request T2, whatever else it contains.
+A path whose change always makes a pull request T2, whatever else it contains. Workflow files (`.github/workflows/**`) are not Protected by default: they get a **CI review** instead. The rest of `.github/` is.
 _Avoid_: sensitive file, locked path
 
 **Assessor**:
-The agent, never the one that implemented the change, that reads a pull request that is neither T0 nor touching a **Protected path** and decides T1 or T2 by following the **Playbook**.
+The agent, never the one that implemented the change, that reads a pull request that is neither T0 nor touching a **Protected path** and decides T1 or T2 by following the **Playbook**. It also reads a **CI review** branch before its pull request exists.
 _Avoid_: reviewer (for this role), triage agent, router
+
+**CI review**:
+The **Assessor**'s look at a change to `.github/workflows/**` before any workflow runs. GitHub runs a PR's edited workflows the moment the PR opens, but a branch with no PR runs nothing, so the series is pushed to a branch with no PR (a Resolver run: to a throwaway `depot-review/` branch) and judged there on the **Playbook**'s CI integrity check, whose verdict field is `ci_integrity` (`not_touched`, `preserved`, `weakened`). Cleared (`preserved`, no blocker, no escalate): the PR opens or the PR's branch is force-pushed, and the **Bar** tiers it as usual, T1-eligible. Flagged or not judgeable: the branch is deleted and the Ticket (or PR) goes to Jeff with the reasons and the patch. If GitHub refuses the push for workflows (the App lacks the `workflows` permission), the same hand-over happens with no review. A `weakened` verdict is T2 in the Bar too, the backstop.
+_Avoid_: workflow refusal (the earlier rule that never pushed a workflow edit)
 
 **Playbook**:
 Jeff's rules the **Assessor** follows to decide T1 or T2.
