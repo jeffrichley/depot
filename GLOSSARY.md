@@ -41,7 +41,7 @@ The deterministic part of the **Bar**: required checks green on the exact head c
 _Avoid_: CI check (for the whole gate)
 
 **Tier**:
-The class the **Bar** assigns one pull request: T0 (docs-only: auto-merge with no review), T1 (the **Assessor** cleared it: auto-merge), T2 (**Escalation**).
+The class the **Bar** assigns one pull request: T0 (docs-only: auto-merge with no review), T1 (the **Assessor** cleared it: auto-merge), T2 (waits for Jeff: an **Escalation** if something broke, else a **Review**).
 Depot can raise a Tier, never lower it: a re-assessment that would give a lower one (a new head, an edited Ticket) keeps the current Tier. There is no exception; a T2 Jeff wants merged, Jeff merges himself.
 _Avoid_: risk level, category
 
@@ -78,8 +78,12 @@ The agent run that replays a conflicting pull request's commits onto the current
 _Avoid_: merger, rebaser
 
 **Escalation**:
-Routing a **Ticket** or a pull request to Jeff: the `depot:needs-jeff` label plus a notification.
+Routing a **Ticket** or a pull request to Jeff because something broke and needs him: a failed or abnormal run, a CI change refused, a push refused, an image-broken latch, a **Pause** (the one mention is on the Pause issue), a **Resolver** that gave up, a lane head that cannot merge, or an **Assessor** that could not judge. It carries the `depot:needs-jeff` label and exactly one @mention of Jeff; repeats on later polls add none. The one rule: Jeff is notified only when something broke.
 _Avoid_: handoff, flagging
+
+**Review**:
+A pull request that is T2 only because it awaits Jeff's judgement, nothing having broken: observe mode (`auto_merge = false`), a Protected path, a suppression, an **Assessor** T2 verdict, or a PR held T2 by a **Pause** (the Pause itself already mentioned Jeff). It carries `depot:needs-jeff` and the why-comment, whose first line reads "Waiting for Jeff's review", with no @mention and no digest. The label is the queue: `depot status` shows it under "waits on Jeff", and GitHub's PR search by label lists it.
+_Avoid_: Escalation (nothing broke), notification
 
 **Revert**:
 A later change that undoes a merged Depot pull request, whether Depot detects it or Jeff marks it.

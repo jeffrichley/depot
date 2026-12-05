@@ -222,6 +222,7 @@ def test_a_broken_image_latches_and_tells_jeff_on_the_ticket(world: World) -> No
     assert "test-host" in note
     assert "depot image build" in note
     assert "mattpocock-skills" in note
+    assert world.forge.mentions(REPO) == ["ticket#5"]
 
 
 def test_a_broken_image_stops_claiming_until_a_build_passes(

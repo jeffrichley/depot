@@ -115,7 +115,10 @@ class FakeIssues:
             name = path.rsplit("/", 1)[1].replace("%3A", ":")
             self.labels = [n for n in self.labels if n != name]
             return httpx.Response(200, json=[])
-        if re.fullmatch(rf"/repos/{REPO}/issues/comments/\d+", path):
+        if (
+            re.fullmatch(rf"/repos/{REPO}/issues/comments/\d+", path)
+            and method == "DELETE"
+        ):
             gone = int(path.rsplit("/", 1)[1])
             self.comments = [c for c in self.comments if c["id"] != gone]
             return httpx.Response(204)
@@ -355,14 +358,29 @@ def test_set_tier_leaves_one_tier_label_and_one_edited_why_comment(
     assert len(issues.comments) == 1
 
 
-def test_a_t2_why_comment_mentions_the_owner_and_escalates(
+def test_a_review_t2_is_labelled_and_says_it_waits_without_a_mention(
     forge: GitHubForge, issues: FakeIssues
 ) -> None:
-    """T2 carries needs-jeff and an @-mention; no merging label."""
+    """T2 for review carries needs-jeff and opens "Waiting for Jeff's review"; no @."""
     forge.set_tier(PR, Tier.T2, "protected")
 
     assert sorted(issues.labels) == ["depot:needs-jeff", "depot:t2"]
-    assert f"@{REPO.split('/')[0]}" in issues.comments[0]["body"]
+    body = issues.comments[0]["body"]
+    assert "@" not in body
+    first_line = body.split("<!-- depot:why -->\n")[1].splitlines()[0]
+    assert first_line.startswith("Waiting for Jeff's review")
+
+
+def test_an_escalated_t2_mentions_the_owner_once_across_restamps(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """A broken PR @-mentions the owner; stamping again edits that comment in place."""
+    forge.set_tier(PR, Tier.T2, "resolver gave up", escalation=True)
+    forge.set_tier(PR, Tier.T2, "resolver gave up", escalation=True)
+
+    [why] = issues.comments
+    assert why["body"].count(f"@{REPO.split('/')[0]}") == 1
+    assert "Waiting for Jeff's review" not in why["body"]
 
 
 def test_the_claim_is_read_back_from_its_comment_after_the_attempt_ended(

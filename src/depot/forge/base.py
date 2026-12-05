@@ -323,7 +323,10 @@ class RepoCounts(BaseModel):
 
 
 class EscalationKind(StrEnum):
-    """What was escalated: a Ticket (its attempt ended) or a pull request (T2)."""
+    """What waits on Jeff: a Ticket (its attempt ended) or a pull request (T2).
+
+    A pull request here is an Escalation or a Review; only an Escalation was @-mentioned.
+    """
 
     TICKET = "ticket"
     PULL_REQUEST = "pull_request"
@@ -636,11 +639,16 @@ class Forge(Protocol):
         """The Tier `pr` carries now, or None when it is unclassified."""
         ...
 
-    def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
+    def set_tier(
+        self, pr: PullRequestRef, tier: Tier, why: str, *, escalation: bool = False
+    ) -> None:
         """Stamp `pr` with `tier` and state `why` in its one why-comment.
 
         Postconditions: `pr` has exactly one Tier; the why-comment is edited in place,
-        never duplicated; T2 is an Escalation (the owner @-mentioned) and T0/T1 are not;
+        never duplicated; T2 carries `depot:needs-jeff` and the why-comment starts
+        "Waiting for Jeff's review", with no @mention. Only a T2 stamped with
+        `escalation=True` (something broke: see the glossary's Escalation vs review)
+        @-mentions the owner, once however often it is re-stamped. T0/T1 do neither;
         T0/T1 wait for the Merge lane; a decision recorded by `record_decision` is
         kept, since it names what the Bar decided, not the current Tier.
         """

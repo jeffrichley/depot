@@ -48,7 +48,7 @@ from depot.hoststate import HostState
 from depot.lane import ConflictHandler, MergeLane
 from depot.resolver import resolve_conflict
 from depot.runner.base import Runner, RunnerError
-from depot.selector import build_plan
+from depot.selector import RepoSkip, RepoSkipReason, build_plan
 
 log = logging.getLogger("depot.watch")
 
@@ -181,6 +181,7 @@ class Daemon:
         self._lock = threading.Lock()
         self._inflight: dict[tuple[str, int], Future[None]] = {}
         self._recovered = False
+        self._skip_logged: dict[str, tuple[RepoSkipReason, str]] = {}
         # Merge lane (ticket #35): at most one advance per repo at a time.
         self._lane_busy: dict[str, Future[None]] = {}
         self.on_conflict: ConflictHandler = resolve_conflict  # Resolver (ticket #36)
@@ -376,7 +377,7 @@ class Daemon:
     ) -> None:
         """A PR the Bar can never judge goes to Jeff as T2: fail closed, loudly."""
         try:
-            ctx.forge.set_tier(ref, Tier.T2, reason)
+            ctx.forge.set_tier(ref, Tier.T2, reason, escalation=True)
         except ForgeError as error:
             log.error("cannot escalate %s#%s: %s", ref.repo, ref.number, error)
 
@@ -405,29 +406,36 @@ class Daemon:
             reserved_slots=self._unclaimed(ctx, held),
             in_flight=held,
         )
-        for skipped in plan.repos_skipped:
-            log.warning(
-                "skipping %s: %s %s", skipped.repo, skipped.reason.value, skipped.detail
-            )
+        self._log_skips(plan.repos_skipped)
         for pick in plan.claims:
             self._dispatch(ctx, pick.repo, pick.number)
 
+    def _log_skips(self, skips: list[RepoSkip]) -> None:
+        """Warn once per repo and reason; a repo that recovers is forgotten, so a relapse warns."""
+        now = {s.repo: (s.reason, s.detail) for s in skips}
+        for skipped in skips:
+            if self._skip_logged.get(skipped.repo) != now[skipped.repo]:
+                log.warning(
+                    "skipping %s: %s %s; checking again each poll",
+                    skipped.repo,
+                    skipped.reason.value,
+                    skipped.detail,
+                )
+        self._skip_logged = now
+
     def _workable_repos(self, ctx: PollContext) -> list[str]:
+        """Repos with a readable, sound Gate; a skip is said once by `claim_step`, not here."""
         workable: list[str] = []
         for repo in ctx.host.repos:
             try:
                 report = ctx.forge.verify_gate_config(repo)
             except ForgeError as error:
-                log.warning("skipping %s: cannot verify its Gate: %s", repo, error)
+                log.debug("lane skips %s: cannot verify its Gate: %s", repo, error)
                 continue
             if report.ok:
                 workable.append(repo)
             else:
-                log.warning(
-                    "skipping %s: Gate config is unsound: %s",
-                    repo,
-                    "; ".join(report.problems),
-                )
+                log.debug("lane skips %s: Gate config is unsound", repo)
         return workable
 
     def _free_slots(self, ctx: PollContext) -> int:

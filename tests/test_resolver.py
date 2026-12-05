@@ -120,6 +120,7 @@ def test_a_resolve_that_touches_files_outside_the_original_diff_is_t2(
     assert world.forge.pr_escalated(opened)
     assert not world.forge.waits_for_merge_lane(opened)
     assert "src/other.py" in world.forge.why_of(opened)
+    assert world.forge.mentions(REPO) == [f"pr#{opened.number}"]  # the Resolver gave up
 
 
 def test_a_resolve_inside_the_original_diff_is_judged_by_the_bar_again(

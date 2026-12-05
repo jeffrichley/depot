@@ -47,7 +47,7 @@ from depot.pause import PauseStep
 from depot.reverts import RevertScanStep
 from depot.runner.base import RunnerError
 from depot.runner.waystation import WaystationRunner
-from depot.selector import build_plan
+from depot.selector import RepoSkipReason, build_plan, repo_skip
 from depot.status import Status, build_status, parse_since
 from depot.upgrade import UpgradeError, upgrade_host
 from depot.watch import (
@@ -185,8 +185,10 @@ def plan(
         table.add_row(str(order), pick.repo, f"#{pick.number}", pick.title, "claim")
     for skip in result.skipped:
         table.add_row("", skip.repo, f"#{skip.number}", skip.title, skip.reason.value)
-    for repo_skip in result.repos_skipped:
-        table.add_row("", repo_skip.repo, "", repo_skip.detail, repo_skip.reason.value)
+    for skipped_repo in result.repos_skipped:
+        table.add_row(
+            "", skipped_repo.repo, "", skipped_repo.detail, skipped_repo.reason.value
+        )
     Console().print(table)
     typer.echo(f"free slots: {result.free_slots}")
 
@@ -334,7 +336,9 @@ def watch(
     """Run the daemon: poll the Watch list, claim Tickets and run them in the background.
 
     One per host. Re-reads the host config every poll. Exit 0 on a clean stop, 1 when
-    another watcher holds the host lock, 2 when the host config is invalid at startup.
+    another watcher holds the host lock or the App is on no Watch list repo, 2 when the host
+    config is invalid at startup. A repo that fails the start guard (no App, no
+    `depot.toml`, unsound Gate) is skipped and retried each poll; the others run.
     """
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
@@ -348,12 +352,10 @@ def watch(
     except ConfigError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(INVALID_EXIT) from error
-    for repo in host.repos:  # a missing App is loud here, not a warning every poll
-        try:
-            services.forge.write_token(repo)
-        except ForgeError as error:  # AppNotInstalledError is one
-            typer.echo(f"refused: {repo}: {error}", err=True)
-            raise typer.Exit(1) from error
+    workable = _start_guard(services, host)
+    if host.repos and not workable:
+        typer.echo("refused: Depot's GitHub App is on no Watch list repo", err=True)
+        raise typer.Exit(1)
     try:
         lock = HostLock(services.lock_path or default_lock_path())
         with lock, contextlib.ExitStack() as stack:
@@ -396,6 +398,28 @@ def watch(
     except AlreadyWatchingError as error:
         typer.echo(f"refused: {error}", err=True)
         raise typer.Exit(1) from error
+
+
+def _start_guard(services: Services, host: HostConfig) -> list[str]:
+    """The Watch list repos the daemon can reach; each other is said once, then skipped.
+
+    A repo without the App is skipped. One with a missing or bad `depot.toml` or an
+    unsound Gate is said too but still counts as reachable: it may hold queued PRs the
+    Merge lane must still send to Jeff. Every skipped repo is checked again each poll, so
+    installing the App later just works.
+    """
+    reachable: list[str] = []
+    for repo in host.repos:
+        skip = repo_skip(repo, services.forge)
+        if skip is None:
+            reachable.append(repo)
+            continue
+        typer.echo(
+            f"skipping {repo}: {skip.reason.value} {skip.detail}".rstrip(), err=True
+        )
+        if skip.reason is not RepoSkipReason.APP_NOT_INSTALLED:
+            reachable.append(repo)
+    return reachable
 
 
 def _start_webhook(  # noqa: PLR0913 - the pieces the receiver wires to
@@ -693,8 +717,19 @@ def _render_status(result: Status, now: datetime) -> None:
         )
     console.print(f"[bold]Agreement[/bold] (about {ENOUGH} to switch auto_merge on)")
     console.print(agreed)
+    _render_skipped(console, result)
     for error in result.errors:
         typer.echo(f"warning: could not read {error}", err=True)
+
+
+def _render_skipped(console: Console, result: Status) -> None:
+    if not result.skipped:
+        return
+    skipped = Table("repo", "reason", "detail")
+    for s in result.skipped:
+        skipped.add_row(s.repo, s.reason.value, s.detail)
+    console.print("[bold]Skipped repos[/bold] (checked again every poll)")
+    console.print(skipped)
 
 
 def _sandbox_image_tag(pin: str | None) -> str | None:

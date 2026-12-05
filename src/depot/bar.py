@@ -370,7 +370,14 @@ def run_bar(
             ),
         )
     image = claim.image_tag if claim is not None else "unknown"
-    forge.set_tier(pr, decision.tier, render_why(decision, image))
+    forge.set_tier(
+        pr,
+        decision.tier,
+        render_why(decision, image),
+        # Only a verdict the Assessor could not give is something broken; every other
+        # T2 (observe mode, Protected path, suppression, a T2 verdict) awaits review.
+        escalation=decision.path is DecidingPath.FAIL_CLOSED,
+    )
     # The Merge lane re-stamps this Tier onto a later head only if the diff is unchanged.
     forge.record_classification(pr, diff.head_sha, diff.digest)
     forge.record_decision(pr, decision_record(decision, image, diff.head_sha))

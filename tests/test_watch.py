@@ -27,6 +27,7 @@ from depot.watch import (
 )
 from watch_world import (
     REPO,
+    TOML,
     CrashingRunner,
     InlineExecutor,
     WatchWorld,
@@ -210,19 +211,63 @@ def test_an_invalid_host_file_at_startup_exits_2(world: WatchWorld) -> None:
     assert code == 2
 
 
-def test_startup_refuses_a_repo_the_app_is_not_installed_on(
+def test_a_repo_without_the_app_is_skipped_until_the_app_appears(
     world: WatchWorld,
 ) -> None:
-    """A Watch list naming a repo without the App fails at startup, naming the repo."""
+    """The other repo is claimed at once; the stranger is picked up the poll after the App appears."""
     stranger = "jeffrichley/stranger"
-    world.write_config(f'repos = ["{REPO}", "{stranger}"]\n')
+    world.write_config(f'repos = ["{stranger}", "{REPO}"]\nmax_concurrency = 2\n')
     world.add_ticket(1)
+    during: list[bool] = []
+
+    def install_the_app() -> None:
+        during.append(world.state(1) is not TicketState.UNCLAIMED)
+        world.forge.add_repo(stranger, depot_toml=TOML)
+        world.add_ticket(2, repo=stranger)
+
+    world.wake.actions.append(install_the_app)
+
+    code, _ = world.watch(polls=2)
+
+    assert code == 0
+    assert world.state(1) is not TicketState.UNCLAIMED
+    assert during == [True]  # the working repo was claimed while the stranger waited
+    assert world.state(2, stranger) is not TicketState.UNCLAIMED
+
+
+def test_a_skipped_repo_is_logged_once_not_every_poll(
+    world: WatchWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The same skip on poll after poll logs a single warning."""
+    stranger = "jeffrichley/stranger"
+    world.write_config(f'repos = ["{stranger}", "{REPO}"]\n')
+
+    with caplog.at_level(logging.WARNING, logger="depot.watch"):
+        world.watch(polls=3)
+
+    assert (
+        len(
+            [
+                r
+                for r in caplog.records
+                if r.getMessage().startswith(f"skipping {stranger}")
+            ]
+        )
+        == 1
+    )
+
+
+def test_startup_refuses_when_the_app_is_on_no_watch_list_repo(
+    world: WatchWorld,
+) -> None:
+    """With the App on none of the Watch list repos the daemon exits 1, naming them."""
+    stranger = "jeffrichley/stranger"
+    world.write_config(f'repos = ["{stranger}"]\n')
 
     code, output = world.watch()
 
     assert code == 1
     assert stranger in output
-    assert world.state(1) is TicketState.UNCLAIMED
 
 
 def test_a_repo_without_depot_toml_is_skipped(world: WatchWorld) -> None:

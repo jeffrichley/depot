@@ -20,7 +20,7 @@ from depot.cli import app
 from depot.forge.base import DecidingPath, DecisionRecord, PullRequestRef, Tier
 from depot.hoststate import ImageBroken, LimitWait
 from depot.watch import HostLock
-from watch_world import REPO, WatchWorld, make_watch_world
+from watch_world import REPO, TOML, WatchWorld, make_watch_world
 
 REVERT = "https://fake.example/revert/1"
 
@@ -69,6 +69,7 @@ def test_json_carries_all_six_sections(world: WatchWorld) -> None:
         "lanes",
         "counts",
         "agreement",
+        "skipped",
     }
     assert data["counts"][0]["repo"] == REPO
 
@@ -296,16 +297,51 @@ def test_an_invalid_host_config_exits_2(world: WatchWorld) -> None:
     assert status(world)[0] == 2
 
 
-def test_a_repo_the_forge_cannot_read_is_reported_and_the_rest_still_show(
-    world: WatchWorld,
-) -> None:
-    """One repo without the App is named in errors; the others still show."""
+def test_a_repo_depot_skips_does_not_hide_the_rest(world: WatchWorld) -> None:
+    """One repo without the App is skipped; the others still show."""
     world.write_config(f'repos = ["{REPO}", "a/stranger"]\n')
 
     data = facts(world)
 
     assert [c["repo"] for c in data["counts"]] == [REPO]
-    assert "a/stranger" in data["errors"][0]
+    assert [s["repo"] for s in data["skipped"]] == ["a/stranger"]
+
+
+def test_a_repo_depot_skips_is_listed_with_its_reason(world: WatchWorld) -> None:
+    """A repo without the App or a Gate shows under skipped repos, not as a read error."""
+    world.forge.add_repo("a/unsound", depot_toml=TOML, gate_problems=("no check",))
+    world.write_config(f'repos = ["{REPO}", "a/stranger", "a/unsound"]\n')
+
+    data = facts(world)
+
+    skipped = {s["repo"]: s["reason"] for s in data["skipped"]}
+    assert skipped == {"a/stranger": "app-not-installed", "a/unsound": "gate-unsound"}
+    assert data["errors"] == []
+
+
+def test_a_skipped_repo_with_a_gate_problem_still_shows_what_waits_on_jeff(
+    world: WatchWorld,
+) -> None:
+    """Only a repo with no App is hidden: an unsound Gate does not hide its needs-jeff Tickets."""
+    world.forge.add_repo("a/unsound", depot_toml=TOML, gate_problems=("no check",))
+    world.forge.add_issue("a/unsound", 7, title="Stuck")
+    world.forge.escalate_ticket("a/unsound", 7, "broke")
+    world.write_config('repos = ["a/unsound"]\n')
+
+    data = facts(world)
+
+    assert [s["repo"] for s in data["skipped"]] == ["a/unsound"]
+    assert [w["repo"] for w in data["waiting"]] == ["a/unsound"]
+
+
+def test_the_table_names_the_skipped_repos(world: WatchWorld) -> None:
+    """A person sees a Skipped repos section with the repo and why."""
+    world.write_config(f'repos = ["{REPO}", "a/stranger"]\n')
+
+    _, output = status(world)
+
+    assert "Skipped repos" in output
+    assert "app-not-installed" in output
 
 
 # --- observe first (ticket #44): how often the Assessor agreed with Jeff --------------
