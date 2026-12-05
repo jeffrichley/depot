@@ -48,6 +48,7 @@ WRITE_PERMISSIONS = {
     "issues": "write",
     "checks": "read",
     "metadata": "read",
+    "workflows": "write",
 }
 SANDBOX_PERMISSIONS = {"issues": "read", "contents": "read"}
 
@@ -111,6 +112,7 @@ class FakeForge:
         self._gate_problems: dict[str, tuple[str, ...]] = {}
         self._ticket_label: dict[str, bool] = {}
         self._open_gates: set[str] = set()
+        self._no_workflows: set[str] = set()
         self._minted = 0
         # Dispatch (ticket #27)
         self._issues: dict[tuple[str, int], TicketDetail] = {}
@@ -201,7 +203,12 @@ class FakeForge:
 
     def write_token(self, repo: str) -> Token:
         """Mint a write token for an installed repo."""
-        return self._mint(repo, WRITE_PERMISSIONS)
+        granted = {
+            k: v
+            for k, v in WRITE_PERMISSIONS.items()
+            if not (k == "workflows" and repo in self._no_workflows)
+        }
+        return self._mint(repo, granted)
 
     def sandbox_token(self, repo: str) -> Token:
         """Mint a read-only token for an installed repo."""
@@ -576,6 +583,10 @@ class FakeForge:
     def head_sha(self, pr: PullRequestRef) -> str:
         """The current head of `pr`."""
         return self._pulls[pr].head
+
+    def withhold_workflows_permission(self, repo: str) -> None:
+        """Make the App's token on `repo` lack the `workflows` permission."""
+        self._no_workflows.add(repo)
 
     def require_no_check(self, repo: str, *, open_gate: bool) -> None:
         """Make `repo` carry no required check (or put it back): its Gate is open."""

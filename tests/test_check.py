@@ -48,6 +48,30 @@ def by_check(output: str) -> dict[tuple[str | None, str], str]:
     return {(c["repo"], c["name"]): c["status"] for c in json.loads(output)["checks"]}
 
 
+def test_check_warns_when_the_app_lacks_the_workflows_permission(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path
+) -> None:
+    """Without `workflows`, GitHub refuses a push that changes CI: a warning, never a failure."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML)
+    forge.withhold_workflows_permission("a/b")
+
+    code, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert code == 0
+    assert by_check(output)[("a/b", "workflows permission")] == "warn"
+
+
+def test_check_is_quiet_when_the_app_may_push_workflows(
+    cli: CliRunner, forge: FakeForge, tmp_path: Path
+) -> None:
+    """With `workflows: write` the check is ok."""
+    forge.add_repo("a/b", depot_toml=GOOD_TOML)
+
+    _, output = run_check(cli, forge, host_file(tmp_path, "a/b"), "--json")
+
+    assert by_check(output)[("a/b", "workflows permission")] == "ok"
+
+
 def test_check_passes_when_every_piece_is_in_place(
     cli: CliRunner, forge: FakeForge, tmp_path: Path
 ) -> None:
