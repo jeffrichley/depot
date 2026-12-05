@@ -95,6 +95,7 @@ class FakeRunner:
     _resolve_heads: dict[str, _ScriptedResolve] = field(default_factory=dict)
     _resolve_unavailable: str | None = None
     _changes: dict[str, SeriesChanges] = field(default_factory=dict)
+    saved_patches: dict[str, str] = field(default_factory=dict)  # run id -> patch
     _unavailable: str | None = None
     _assess_unavailable: str | None = None
     _runs: int = 0
@@ -282,13 +283,16 @@ class FakeRunner:
 
     # --- Scripting the Resolver ---
 
-    def script_resolve(
+    def script_resolve(  # noqa: PLR0913 - one knob per fact a test may care about
         self,
         *,
         commits: int = 1,
         head: str = "resolved-head",
         lands: Callable[[], None] | None = None,
         summary: str = "Resolved the conflicts.",
+        agent_exit_code: int = 0,
+        changed: tuple[str, ...] = ("src/app.py",),
+        patch_lines: int = 3,
     ) -> None:
         """The next Resolver run succeeds with `commits` commits (none means no series).
 
@@ -297,12 +301,15 @@ class FakeRunner:
         """
 
         def build(run_id: str) -> ResolveReport:
+            self._changes[run_id] = SeriesChanges(
+                paths=changed, patch=_patch(changed, patch_lines)
+            )
             result = RunSucceeded(
                 run_id=run_id,
                 name=None,
                 base_sha="b" * 40,
                 elapsed={"agent": 60.0},
-                agent=_agent_exit(60.0, 0.4, 5),
+                agent=_agent_exit(60.0, 0.4, 5, agent_exit_code),
                 series=Series(commits=commits, salvaged=False),
                 preserved=f"waystation/{run_id}" if commits else None,
                 outcome=ResolveOutcome(summary=summary),
@@ -403,6 +410,16 @@ class FakeRunner:
     ) -> SeriesChanges:
         """Return the scripted run's changes."""
         return self._changes[run_id]
+
+    def save_patch(
+        self,
+        repo: str,  # noqa: ARG002 - one fake host
+        run_id: str,
+        patch: str,
+    ) -> str:
+        """Keep the whole patch, as the real one writes a file; return its path."""
+        self.saved_patches[run_id] = patch
+        return f"/host/patches/{run_id}.patch"
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
         """Record the push."""

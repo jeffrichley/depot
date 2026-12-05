@@ -9,16 +9,25 @@ here: a resolve is never re-stamped, even when the PR's own diff came out byte-i
 because the Resolver is an agent that edited the code. A resolve that touches a file
 outside the original diff is T2 at once. The check is by file path only; a hunk the
 Resolver added inside a file the PR already changed is left to the Bar and the Assessor,
-who now see the resolved diff whole. A failed run, an empty series, a head that moved, or a third conflict (at most
+who now see the resolved diff whole. A run whose agent exited non-zero, or whose series edits CI (Depot's App may not push
+workflows), is escalated before any push, as for a Ticket run (`depot.ciguard`). A failed run, an empty series, a head that moved, or a third conflict (at most
 `MAX_RESOLVES` per PR, counted from the resolver comments) goes to Jeff as T2.
 """
 
 import logging
 
-from waystation import RunConflicted, RunFailed, RunSucceeded, TimedOut
+from waystation import (
+    AgentExit,
+    RunConflicted,
+    RunFailed,
+    RunResult,
+    RunSucceeded,
+    TimedOut,
+)
 
 from depot.assessor import RunnerAssessor
 from depot.bar import load_repo_config, run_bar
+from depot.ciguard import abnormal_exit, ci_escalation
 from depot.config import ConfigError, HostConfig
 from depot.forge.base import (
     Forge,
@@ -32,6 +41,7 @@ from depot.forge.base import (
     Tier,
 )
 from depot.runner.base import (
+    ResolveOutcome,
     ResolveRequest,
     Runner,
     RunnerError,
@@ -143,18 +153,13 @@ def _resolve(forge: Forge, runner: Runner, host: HostConfig, head: LanePR) -> No
         agent_silence=host.agent_silence,
         on_start=lambda started: _record(forge, ref, started),
     )
-    result = runner.resolve(request).result
-    match result:
-        case RunSucceeded() if result.series is not None and result.series.commits > 0:
-            pass
-        case RunSucceeded():
-            raise _Escalate("the run replayed no commits.")
-        case RunFailed(failure=TimedOut()):
-            raise _Escalate("the run timed out.")
-        case RunFailed():
-            raise _Escalate(f"the run failed at stage `{result.stage}`.")
-        case RunConflicted():
-            raise _Escalate("the series did not apply cleanly.")
+    result = _checked(runner.resolve(request).result)
+    if (
+        reason := ci_escalation(
+            runner, ref.repo, result.run_id, result.base_sha, result.preserved
+        )
+    ) is not None:
+        raise _Escalate(reason)
     pushed = runner.force_push(
         ref.repo,
         result.run_id,
@@ -184,6 +189,26 @@ def _resolve(forge: Forge, runner: Runner, host: HostConfig, head: LanePR) -> No
         pushed[:12],
         decision.tier.value,
     )
+
+
+def _checked(result: RunResult[ResolveOutcome]) -> RunSucceeded[ResolveOutcome]:
+    """The run's result when it is a success with a series, else escalate."""
+    match result:
+        case RunSucceeded(agent=AgentExit(exit_code=code) as agent) if code != 0:
+            raise _Escalate(
+                abnormal_exit(agent, result.outcome.summary, result.preserved)
+            )
+        case RunSucceeded() if result.series is not None and result.series.commits > 0:
+            return result
+        case RunSucceeded():
+            raise _Escalate("the run replayed no commits.")
+        case RunFailed(failure=TimedOut()):
+            raise _Escalate("the run timed out.")
+        case RunFailed():
+            raise _Escalate(f"the run failed at stage `{result.stage}`.")
+        case RunConflicted():
+            raise _Escalate("the series did not apply cleanly.")
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _record(forge: Forge, ref: PullRequestRef, started: RunStarted) -> None:

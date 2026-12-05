@@ -194,6 +194,16 @@ class Runner(Protocol):
         """
         ...
 
+    def save_patch(self, repo: str, run_id: str, patch: str) -> str:
+        """Save `patch` whole as a file on the host; return its path.
+
+        For a patch too big for one comment: the comment points at the file.
+
+        Raises:
+            RunnerError: The file could not be written.
+        """
+        ...
+
     def check_image(self, image_pin: str | None) -> None:
         """Say the sandbox image a run would use is on this host.
 
