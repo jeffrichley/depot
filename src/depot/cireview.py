@@ -3,7 +3,7 @@
 GitHub runs a PR's edited workflows the moment the PR opens (and on every later push to
 it), before anyone has looked. But a branch with no PR runs nothing: every watched repo's
 workflows trigger on `pull_request`, a push to main, a schedule or a dispatch. So a
-series that edits `.github/workflows/**` is pushed to a branch with no PR, and the
+series that edits `.github/workflows/**` or `.github/actions/**` is pushed to a branch with no PR, and the
 Assessor judges it there (`RunnerAssessor.review_ci`, the Playbook's CI integrity check).
 
 Cleared: the caller opens the PR (a Ticket run) or force-pushes the PR's branch (a

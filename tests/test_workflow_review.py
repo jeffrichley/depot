@@ -87,6 +87,38 @@ def test_a_cleared_workflow_change_gets_its_pr_and_is_t1_eligible(world: World) 
     ]  # PR open: the host ref has no use
 
 
+def test_a_series_that_only_changes_a_local_action_is_reviewed_before_its_pr(
+    world: World,
+) -> None:
+    """A workflow runs its PR's version of a local action, so it is reviewed like one."""
+    action = ".github/actions/setup/action.yml"
+    world.forge.script_diff(FileChange(path=action, additions=3, patch="@@\n+runs"))
+    world.runner.script_success(changed=(action,))
+    world.runner.script_verdict(FLAGGED)
+
+    world.run()
+
+    reason = world.forge.escalation_reason(REPO, 5) or ""
+    assert world.forge.pull_requests() == []
+    assert len(world.runner.deleted_branches) == 1
+    assert world.runner.assess_requests[0].branch is not None
+    assert f"+++ b/{action}" in reason
+
+
+def test_a_cleared_local_action_change_gets_its_pr(world: World) -> None:
+    """Cleared, an actions-only series opens its PR like a workflow change."""
+    action = ".github/actions/setup/action.yml"
+    world.forge.script_diff(FileChange(path=action, additions=3, patch="@@\n+runs"))
+    world.runner.script_success(changed=(action,))
+    world.runner.script_verdict(CLEARED)
+    world.runner.script_verdict(CLEARED)
+
+    world.run()
+
+    [opened] = world.forge.pull_requests()
+    assert world.forge.tier_of(opened) is Tier.T1
+
+
 def test_the_review_is_told_no_pr_or_ci_exists_yet_and_sees_the_workflow_diff(
     world: World,
 ) -> None:

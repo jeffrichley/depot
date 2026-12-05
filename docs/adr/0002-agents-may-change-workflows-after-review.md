@@ -6,6 +6,7 @@ The order is what makes it safe. GitHub runs a PR's edited workflow the moment t
 
 ## Decisions
 
+- The review covers `.github/workflows/**` and local composite actions (`.github/actions/**`): a workflow runs its PR's version of an action as soon as the PR opens, so an action is as much CI as a workflow. GitHub's own push refusal covers workflows only, so the fallback is tied to those.
 - The review's verdict is a new field, `ci_integrity` (`not_touched`, `preserved`, `weakened`), not a `risk_flags` entry: a flag already means "send to Jeff whenever the diff touches the area", the opposite of what a reviewed workflow change needs. A field also lets the Bar demand an explicit `preserved` for a diff that touches workflows. The export schema gains `verdict.ci_integrity`; `schema_version` is 3.
 - Workflow files leave the default Protected list; the rest of `.github/` stays Protected. A `weakened` verdict is T2 in the Bar, the backstop if one gets past the pre-PR review.
 - The pre-PR review asks only the CI integrity question. The Bar still judges the opened PR whole, so a workflow ticket costs two Assessor runs.

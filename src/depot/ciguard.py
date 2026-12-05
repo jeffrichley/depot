@@ -1,7 +1,7 @@
 """What a finished run passes before any push: a clean exit, and a look at CI edits.
 
 Shared by a Ticket run (`depot.dispatch`) and a Resolver run (`depot.resolver`). A series
-that edits `.github/workflows/**` is not refused: it is pushed to a branch with no PR
+that edits `.github/workflows/**` or `.github/actions/**` is not refused: it is pushed to a branch with no PR
 (GitHub runs a branch's workflows only for a PR, a push to main, a schedule or a
 dispatch), and the Assessor reviews it there (`depot.cireview`) before any workflow runs.
 This module holds what both need: spotting CI edits, and the hand-over of the files and
@@ -17,7 +17,9 @@ from waystation import AgentExit
 from depot.forge.base import PullRequestDiff
 from depot.runner.base import Runner, RunnerError
 
-CI_PREFIX = ".github/workflows/"
+# What runs with a PR's own version the moment the PR opens: workflows, and the local
+# composite actions they reach with `uses: ./.github/actions/x`.
+CI_PREFIXES = (".github/workflows/", ".github/actions/")
 # How much of a patch goes into one comment; the rest is in the saved file.
 PATCH_MAX = 50_000
 
@@ -38,9 +40,9 @@ def abnormal_exit(agent: AgentExit, summary: str, preserved: str | None) -> str:
 
 
 def touches_ci(diff: PullRequestDiff) -> bool:
-    """Whether the diff adds, edits, renames or removes a CI workflow file."""
+    """Whether the diff adds, edits, renames or removes a workflow or local action file."""
     return any(
-        p.startswith(CI_PREFIX)
+        p.startswith(CI_PREFIXES)
         for change in diff.files
         for p in (change.path, change.previous_path)
         if p is not None
@@ -49,7 +51,7 @@ def touches_ci(diff: PullRequestDiff) -> bool:
 
 @dataclass(frozen=True)
 class CiEdit:
-    """A run's series that edits CI workflows: what it changed, and how to hand it over."""
+    """A run's series that edits CI workflows or local actions: what it changed, and how to hand it over."""
 
     runner: Runner
     repo: str
@@ -88,5 +90,5 @@ def ci_edit(
             "the run has no base commit, so its series cannot be checked for CI edits"
         )
     changes = runner.series_changes(repo, run_id, base_sha)
-    paths = tuple(p for p in changes.paths if p.startswith(CI_PREFIX))
+    paths = tuple(p for p in changes.paths if p.startswith(CI_PREFIXES))
     return CiEdit(runner, repo, run_id, base_sha, preserved, paths) if paths else None

@@ -50,7 +50,7 @@ A pull request the **Bar** has not yet given a **Tier**: no Tier, no needs-jeff,
 _Avoid_: pending, born T2
 
 **Protected path**:
-A path whose change always makes a pull request T2, whatever else it contains. Workflow files (`.github/workflows/**`) are not Protected by default: they get a **CI review** instead. The rest of `.github/` is.
+A path whose change always makes a pull request T2, whatever else it contains. Workflow files and local actions (`.github/workflows/**`, `.github/actions/**`) are not Protected by default: they get a **CI review** instead. The rest of `.github/` is.
 _Avoid_: sensitive file, locked path
 
 **Assessor**:
@@ -58,7 +58,7 @@ The agent, never the one that implemented the change, that reads a pull request 
 _Avoid_: reviewer (for this role), triage agent, router
 
 **CI review**:
-The **Assessor**'s look at a change to `.github/workflows/**` before any workflow runs. GitHub runs a PR's edited workflows the moment the PR opens, but a branch with no PR runs nothing, so the series is pushed to a branch with no PR (a Resolver run: to a throwaway `depot-review/` branch) and judged there on the **Playbook**'s CI integrity check, whose verdict field is `ci_integrity` (`not_touched`, `preserved`, `weakened`). Cleared (`preserved`, no blocker, no escalate): the PR opens or the PR's branch is force-pushed, and the **Bar** tiers it as usual, T1-eligible. Flagged or not judgeable: the branch is deleted and the Ticket (or PR) goes to Jeff with the reasons and the patch. If GitHub refuses the push for workflows (the App lacks the `workflows` permission), the same hand-over happens with no review. A `weakened` verdict is T2 in the Bar too, the backstop.
+The **Assessor**'s look at a change to `.github/workflows/**` or `.github/actions/**` (local composite actions) before any workflow runs. GitHub runs a PR's edited workflows the moment the PR opens, but a branch with no PR runs nothing, so the series is pushed to a branch with no PR (a Resolver run: to a throwaway `depot-review/` branch) and judged there on the **Playbook**'s CI integrity check, whose verdict field is `ci_integrity` (`not_touched`, `preserved`, `weakened`). Cleared (`preserved`, no blocker, no escalate): the PR opens or the PR's branch is force-pushed, and the **Bar** tiers it as usual, T1-eligible. Flagged or not judgeable: the branch is deleted and the Ticket (or PR) goes to Jeff with the reasons and the patch. If GitHub refuses the push for workflows (the App lacks the `workflows` permission), the same hand-over happens with no review. A `weakened` verdict is T2 in the Bar too, the backstop.
 _Avoid_: workflow refusal (the earlier rule that never pushed a workflow edit)
 
 **Playbook**:

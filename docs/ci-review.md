@@ -1,6 +1,6 @@
 # Reviewing workflow changes
 
-Agents may change `.github/workflows/**`. The Assessor reviews the change **before any workflow runs**, and a cleared change is T1-eligible like any other. This replaces the earlier rule (#52) that refused to push a workflow edit and handed Jeff a patch. ADR 0002 has the reasoning.
+Agents may change `.github/workflows/**` and local composite actions (`.github/actions/**`, which a workflow runs with `uses: ./.github/actions/x`, so a PR runs its own version of them the moment it opens). The Assessor reviews the change **before any workflow runs**, and a cleared change is T1-eligible like any other. This replaces the earlier rule (#52) that refused to push a workflow edit and handed Jeff a patch. ADR 0002 has the reasoning.
 
 ## Why before
 
@@ -8,7 +8,7 @@ GitHub runs a PR's edited workflow as soon as the PR opens, and on every later p
 
 ## What happens
 
-A Ticket run whose series touches `.github/workflows/**`:
+A Ticket run whose series touches `.github/workflows/**` or `.github/actions/**`:
 
 1. pushes its `depot/<n>-<run id>` branch and opens **no** PR;
 2. runs the Assessor on that branch (`AssessRequest.branch`: the sandbox checks out exactly the pushed head), with the Playbook's CI integrity check, for `ci_integrity` only;
@@ -21,7 +21,7 @@ Cleared means: a verdict for exactly the pushed head, `ci_integrity = preserved`
 
 ## When the App cannot push workflows
 
-GitHub refuses an App's push that changes `.github/workflows` unless the App has the `workflows` permission. `depot check` warns when it does not. Until it does, that refusal (after the existing rebase and one retry) is the old fallback: nothing is reviewed, and the Ticket or PR escalates with the files and the patch.
+GitHub refuses an App's push that changes `.github/workflows` (only workflows, not local actions) unless the App has the `workflows` permission. `depot check` warns when it does not. Until it does, that refusal (after the existing rebase and one retry) is the old fallback: nothing is reviewed, and the Ticket or PR escalates with the files and the patch.
 
 ## The check itself
 
@@ -29,4 +29,4 @@ The Playbook's "CI integrity" section lists what makes `ci_integrity` `weakened`
 
 ## Protected paths
 
-`.github/workflows/**` is no longer in the default Protected list. The rest of `.github/` (`CODEOWNERS`, `dependabot.yml`, `actions/`, `scripts/`, issue templates) is, listed by what it holds because the globs have no negation. A repo that sets its own `paths.protected` in `depot.toml` keeps what it wrote: one with `.github/**` still sends every workflow change to T2.
+`.github/workflows/**` and `.github/actions/**` are no longer in the default Protected list. The rest of `.github/` (`CODEOWNERS`, `dependabot.yml`, `scripts/`, issue templates, ...) is, listed by what it holds because the globs have no negation. A repo that sets its own `paths.protected` in `depot.toml` keeps what it wrote: one with `.github/**` still sends every workflow change to T2.
