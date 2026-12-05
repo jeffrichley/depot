@@ -119,6 +119,8 @@ class FakeForge:
         self._prs: list[PullRequest] = []
         self._closed_unmerged: set[tuple[str, int]] = set()  # (repo, Ticket)
         self._pr_escalated: set[int] = set()
+        self._pr_mentioned: set[int] = set()
+        self._mentions: list[tuple[str, str]] = []
         self._pr_titles: dict[int, str] = {}
         self._pr_bodies: dict[int, str] = {}
         self._ticket_escalations: dict[tuple[str, int], str] = {}
@@ -378,6 +380,7 @@ class FakeForge:
         """Route the Ticket to Jeff."""
         self._set_state(repo, number, TicketState.NEEDS_JEFF)
         self._ticket_escalations[(repo, number)] = reason
+        self._mentions.append((repo, f"ticket#{number}"))
 
     # --- What a test reads back ---
 
@@ -453,11 +456,16 @@ class FakeForge:
         """The PR's Tier, or None while it is unclassified."""
         return self._tiers.get(pr.number)
 
-    def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
-        """Replace the PR's Tier, edit its one why-comment, set its escalation."""
+    def set_tier(
+        self, pr: PullRequestRef, tier: Tier, why: str, *, escalation: bool = False
+    ) -> None:
+        """Replace the PR's Tier, edit its one why-comment, set its needs-jeff."""
         self._tiers[pr.number] = tier
         self._whys[pr.number] = why
         if tier is Tier.T2:
+            if escalation and pr.number not in self._pr_mentioned:
+                self._pr_mentioned.add(pr.number)  # a re-stamp does not mention again
+                self._mentions.append((pr.repo, f"pr#{pr.number}"))
             self._pr_escalated.add(pr.number)
             self._lane.discard(pr.number)
             self._merging.discard(pr.number)
@@ -768,6 +776,7 @@ class FakeForge:
     def notify_owner(self, repo: str, number: int, message: str) -> None:
         """Record the owner-mentioning comment."""
         self._owner_notes.append((repo, number, message))
+        self._mentions.append((repo, f"ticket#{number}"))
 
     @staticmethod
     def _issue_url(number: int) -> str:
@@ -778,6 +787,10 @@ class FakeForge:
     def release_reason(self, repo: str, number: int) -> str | None:
         """Why the Ticket was released, if it was."""
         return self._released.get((repo, number))
+
+    def mentions(self, repo: str) -> list[str]:
+        """Each time Depot @-mentioned the owner in `repo`: `ticket#N`, `pr#N` or `pause`."""
+        return [what for r, what in self._mentions if r == repo]
 
     def owner_notes(self, repo: str, number: int) -> list[str]:
         """The owner-mentioning comments Depot wrote on the Ticket, in order."""
@@ -1025,6 +1038,7 @@ class FakeForge:
             self._issue_count += 1
             pause = _Pause(self._issue_count, repo, opened_at=self._clock())
             self._pauses.append(pause)
+            self._mentions.append((repo, "pause"))  # only the opening one mentions
         if pr not in pause.strikes:
             pause.strikes.append(pr)
         return self._issue_url(pause.number)

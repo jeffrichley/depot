@@ -96,7 +96,7 @@ def build_prompt(
 
 def escalate(forge: Forge, ref: PullRequestRef, reason: str) -> None:
     """Send `ref` to Jeff as T2 with `reason`."""
-    forge.set_tier(ref, Tier.T2, reason)
+    forge.set_tier(ref, Tier.T2, reason, escalation=True)  # the Resolver gave up
 
 
 def resolve_conflict(

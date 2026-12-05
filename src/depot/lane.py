@@ -83,6 +83,7 @@ def escalate_conflict(
         Tier.T2,
         "Updating this PR from its base hit a merge conflict, and nothing resolves "
         "conflicts here. Resolve it by hand.",
+        escalation=True,
     )
 
 
@@ -102,7 +103,10 @@ class MergeLane:
             config = load_repo_config(self.forge, ref.repo)
         except ConfigError as error:
             self.forge.set_tier(
-                ref, Tier.T2, f"Auto-merge cannot be confirmed from depot.toml: {error}"
+                ref,
+                Tier.T2,
+                f"Auto-merge cannot be confirmed from depot.toml: {error}",
+                escalation=True,
             )
             return
         if not config.auto_merge:
@@ -123,6 +127,7 @@ class MergeLane:
                 Tier.T2,
                 f"A required check failed on `{sha[:12]}`, so it cannot merge. Only the "
                 "lane head runs CI, so it leaves the lane for Jeff.",
+                escalation=True,
             )
         elif status is GateStatus.PASSING:
             self._merge(head, diff, config)

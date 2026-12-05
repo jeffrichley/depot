@@ -201,6 +201,7 @@ def test_a_conflict_goes_to_the_lanes_conflict_handler(world: WatchWorld) -> Non
     assert world.forge.pr_escalated(opened)
     assert not world.forge.waits_for_merge_lane(opened)
     assert world.runner.resolve_requests == []
+    assert world.forge.mentions(REPO) == [f"pr#{opened.number}"]
 
 
 def test_a_head_whose_required_check_fails_is_escalated(world: WatchWorld) -> None:

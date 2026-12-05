@@ -205,6 +205,16 @@ HTTP_OK = 200
 TIER_LABELS = {tier: f"depot:{tier.value}" for tier in Tier}
 
 
+REVIEW_LINE = "Waiting for Jeff's review.\n\n"
+
+
+def _t2_line(repo: str, escalation: bool) -> str:
+    """A T2 why-comment's first line: a mention only when something broke."""
+    if escalation:
+        return f"@{repo.partition('/')[0]} this PR needs you.\n\n"
+    return REVIEW_LINE
+
+
 class GitHubForge:
     """Forge over the GitHub REST API, authenticated as Depot's App."""
 
@@ -866,8 +876,14 @@ class GitHubForge:
         found = [t for t, name in TIER_LABELS.items() if name in labels]
         return max(found, key=lambda t: t.rank, default=None)
 
-    def set_tier(self, pr: PullRequestRef, tier: Tier, why: str) -> None:
-        """Make `tier` the PR's only Tier label, then write or edit its why-comment."""
+    def set_tier(
+        self, pr: PullRequestRef, tier: Tier, why: str, *, escalation: bool = False
+    ) -> None:
+        """Make `tier` the PR's only Tier label, then write or edit its why-comment.
+
+        A T2 says "Waiting for Jeff's review"; one stamped as an `escalation` instead
+        @-mentions the owner, since something broke.
+        """
         wanted = {TIER_LABELS[tier]}
         every = {*TIER_LABELS.values(), LABEL_NEEDS_JEFF}
         if tier is Tier.T2:
@@ -890,8 +906,7 @@ class GitHubForge:
                 f"unlabel {pr.repo}#{pr.number}",
                 ok_statuses=(404,),
             )
-        mention = f"@{pr.repo.partition('/')[0]} this PR needs you.\n\n"
-        body = f"{COMMENT_MARK}\n{WHY_MARK}\n{mention if tier is Tier.T2 else ''}{why}"
+        body = f"{COMMENT_MARK}\n{WHY_MARK}\n{_t2_line(pr.repo, escalation) if tier is Tier.T2 else ''}{why}"
         existing = next(
             (c for c in self._comments(pr.repo, pr.number) if WHY_MARK in c["body"]),
             None,

@@ -377,7 +377,7 @@ class Daemon:
     ) -> None:
         """A PR the Bar can never judge goes to Jeff as T2: fail closed, loudly."""
         try:
-            ctx.forge.set_tier(ref, Tier.T2, reason)
+            ctx.forge.set_tier(ref, Tier.T2, reason, escalation=True)
         except ForgeError as error:
             log.error("cannot escalate %s#%s: %s", ref.repo, ref.number, error)
 
