@@ -8,7 +8,9 @@ that is missing.
 """
 
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from depot.runner.base import RunnerError, SeriesChanges
@@ -62,10 +64,100 @@ def fetch_default_branch(clone: Path, url: str) -> str:
     return _git(clone, "rev-parse", "FETCH_HEAD")
 
 
+def _ancestor(clone: Path, older: str, newer: str) -> bool:
+    done = subprocess.run(
+        ["git", "-C", str(clone), "merge-base", "--is-ancestor", older, newer],
+        capture_output=True,
+        check=False,
+    )
+    return done.returncode == 0
+
+
+def _rebase_onto_default(clone: Path, url: str, local: str) -> None:
+    """Rebase host branch `local` onto the remote's freshly fetched default branch.
+
+    GitHub compares a pushed ref's `.github/workflows` files with the default branch's
+    and refuses an App's push when they differ, even if the series never touched them.
+    So a run whose base is behind a main that changed workflows must be replayed onto
+    the new main before it is pushed. The rebase runs in a throwaway worktree, so the
+    clone's own checkout is never disturbed.
+
+    Raises:
+        RunnerError: The series conflicts with the new default branch (it is left as it
+            was), or git failed.
+    """
+    tip = fetch_default_branch(clone, url)
+    ref = f"refs/heads/{local}"
+    if _ancestor(clone, tip, ref):
+        return
+    work = Path(tempfile.mkdtemp(prefix="depot-rebase-"))
+    try:
+        _git(clone, "worktree", "add", "--quiet", "--detach", str(work), ref)
+        try:
+            _git(work, "rebase", "--quiet", tip)
+        except RunnerError:
+            clash = _git(work, "diff", "--name-only", "--diff-filter=U").split()
+            files = ", ".join(f"`{p}`" for p in clash) or "its files"
+            raise RunnerError(
+                f"the default branch moved on, and its changes conflict with the "
+                f"series in {files}; the series is on `{local}` in the host clone"
+            ) from None
+        head = _git(work, "rev-parse", "HEAD")
+        if head == tip:
+            raise RunnerError(
+                "the default branch already has every change in the series, so "
+                f"nothing is left to push; the series is on `{local}` in the host clone"
+            )
+        _git(clone, "update-ref", ref, head)
+    finally:
+        subprocess.run(
+            ["git", "-C", str(clone), "worktree", "remove", "--force", str(work)],
+            capture_output=True,
+            check=False,
+        )
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _refused_for_workflows(error: RunnerError) -> bool:
+    text = str(error).lower()
+    return "refusing to allow" in text and "workflow" in text
+
+
+def _push_onto_default(
+    clone: Path, url: str, local: str, branch: str, *flags: str
+) -> None:
+    """Rebase `local` onto the default branch, push it to `branch`; retry once if refused.
+
+    A push refused for workflows when the series touches none (the caller has already
+    ruled CI edits out) means the default branch moved again meanwhile: rebase once more
+    and retry once, then fail with a reason, not git's output.
+    """
+    spec = f"refs/heads/{local}:refs/heads/{branch}"
+    retried = 2  # the retry is the second and last try
+    for attempt in range(1, retried + 1):
+        _rebase_onto_default(clone, url, local)
+        try:
+            _git(clone, "push", "--quiet", *flags, url, spec)
+        except RunnerError as error:
+            if not _refused_for_workflows(error):
+                raise
+            if attempt == retried:
+                raise RunnerError(
+                    f"GitHub refused the push of `{branch}`: its `.github/workflows` "
+                    "files differ from the default branch's even after rebasing onto "
+                    f"it twice; the series is on `{local}` in the host clone"
+                ) from None
+        else:
+            return
+
+
 def push_run(clone: Path, url: str, run_id: str, branch: str) -> None:
-    """Push `waystation/<run_id>` to `branch` on `url`, then drop the local ref."""
+    """Push `waystation/<run_id>`, rebased onto the default branch, to `branch` on `url`.
+
+    Drops the local ref afterwards.
+    """
     local = f"waystation/{run_id}"
-    _git(clone, "push", "--quiet", url, f"refs/heads/{local}:refs/heads/{branch}")
+    _push_onto_default(clone, url, local, branch)
     _git(clone, "branch", "-D", local)
 
 
@@ -90,19 +182,19 @@ def force_push_run(
 ) -> str:
     """Force-push `waystation/<run_id>` over `branch`, if `branch` is still `expect_sha`.
 
-    The lease keeps a head that moved meanwhile from being overwritten. Returns the
-    pushed tip and drops the local ref.
+    The series is first rebased onto the default branch, as `push_run` does. The lease
+    keeps a head that moved meanwhile from being overwritten. Returns the pushed tip and
+    drops the local ref.
     """
     local = f"waystation/{run_id}"
-    tip = _git(clone, "rev-parse", f"refs/heads/{local}")
-    _git(
+    _push_onto_default(
         clone,
-        "push",
-        "--quiet",
-        f"--force-with-lease=refs/heads/{branch}:{expect_sha}",
         url,
-        f"refs/heads/{local}:refs/heads/{branch}",
+        local,
+        branch,
+        f"--force-with-lease=refs/heads/{branch}:{expect_sha}",
     )
+    tip = _git(clone, "rev-parse", f"refs/heads/{local}")
     _git(clone, "branch", "-D", local)
     return tip
 

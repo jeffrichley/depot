@@ -25,7 +25,7 @@ What `depot watch` sleeps on between polls. A signed webhook only triggers it, s
 _Avoid_: push notification, event source
 
 **Runner**:
-Depot's one door to waystation and to git on the host: it runs an agent in a sandbox, reads what the run changed, and pushes the result.
+Depot's one door to waystation and to git on the host: it runs an agent in a sandbox, reads what the run changed, and pushes the result rebased onto the latest default branch (a push GitHub refuses over drifted workflow files fails with a reason). A patch too big for one comment is saved whole as a file on the host.
 _Avoid_: executor, worker
 
 **Watch list**:
@@ -74,7 +74,7 @@ The per-repo queue through which pull requests that will auto-merge are merged o
 _Avoid_: merge queue (GitHub's feature), merger
 
 **Resolver**:
-The agent run that replays a conflicting pull request's commits onto the current base, force-pushes the result to the same branch and sends it back through the **Bar**; at most twice per pull request.
+The agent run that replays a conflicting pull request's commits onto the current base, force-pushes the result to the same branch and sends it back through the **Bar**; at most twice per pull request. Like a **Ticket** run, it escalates instead of pushing when its agent exits non-zero or its series edits CI.
 _Avoid_: merger, rebaser
 
 **Escalation**:

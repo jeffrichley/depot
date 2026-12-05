@@ -429,10 +429,10 @@ def test_a_series_outside_ci_still_opens_its_pr(world: World) -> None:
     assert len(world.forge.pull_requests()) == 1
 
 
-def test_a_patch_too_big_for_a_comment_is_cut_and_names_the_host_branch(
+def test_a_patch_too_big_for_a_comment_is_cut_and_attached_whole_as_a_file(
     world: World,
 ) -> None:
-    """A huge patch is truncated, and the reason says where the full series lives."""
+    """A huge patch is cut in the comment; the full patch is saved and its path named."""
     world.runner.script_success(
         changed=(".github/workflows/ci.yml",), patch_lines=20_000
     )
@@ -441,5 +441,8 @@ def test_a_patch_too_big_for_a_comment_is_cut_and_names_the_host_branch(
 
     reason = world.forge.escalation_reason(REPO, 5) or ""
     assert len(reason) < 70_000
-    assert "truncated" in reason
     assert "waystation/run00001" in reason
+    assert "/host/patches/run00001.patch" in reason
+    saved = world.runner.saved_patches["run00001"]
+    assert "+line 19999" in saved
+    assert "+line 19999" not in reason

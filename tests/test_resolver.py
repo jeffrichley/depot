@@ -224,3 +224,60 @@ def test_a_branch_that_does_not_show_the_pushed_head_escalates(
 
     [opened] = world.forge.pull_requests()
     assert world.forge.tier_of(opened) is Tier.T2
+
+
+def test_a_resolver_whose_agent_exited_non_zero_escalates_without_pushing(
+    world: WatchWorld,
+) -> None:
+    """A run waystation returned as a success but whose agent exited -1 is no resolve."""
+    pr = open_pr(world, DOCS)
+    conflict(world, pr)
+    world.runner.script_resolve(agent_exit_code=-1, summary="Half done.")
+
+    world.watch(polls=1)
+
+    [opened] = world.forge.pull_requests()
+    assert world.forge.tier_of(opened) is Tier.T2
+    assert "exited -1" in world.forge.why_of(opened)
+    assert "Half done." in world.forge.why_of(opened)
+    assert world.runner.force_pushes == []
+    assert not world.forge.is_marked_resolved(pr)
+
+
+def test_a_resolve_that_edits_ci_escalates_with_the_patch_and_pushes_nothing(
+    world: WatchWorld,
+) -> None:
+    """The App may not push workflows: the PR goes to Jeff naming them, patch attached."""
+    pr = open_pr(world, DOCS)
+    conflict(world, pr)
+    world.runner.script_resolve(changed=("docs/a.md", ".github/workflows/ci.yml"))
+
+    world.watch(polls=1)
+
+    [opened] = world.forge.pull_requests()
+    assert world.forge.tier_of(opened) is Tier.T2
+    assert "`.github/workflows/ci.yml`" in world.forge.why_of(opened)
+    assert "+++ b/.github/workflows/ci.yml" in world.forge.why_of(opened)
+    assert world.runner.force_pushes == []
+    assert not world.forge.is_marked_resolved(pr)
+
+
+def test_a_resolve_patch_too_big_for_a_comment_is_attached_whole(
+    world: WatchWorld,
+) -> None:
+    """The comment is cut; the full patch is a saved file whose path it names."""
+    pr = open_pr(world, DOCS)
+    conflict(world, pr)
+    world.runner.script_resolve(
+        changed=(".github/workflows/ci.yml",), patch_lines=20_000
+    )
+
+    world.watch(polls=1)
+
+    [opened] = world.forge.pull_requests()
+    why = world.forge.why_of(opened)
+    assert len(why) < 70_000
+    assert "/host/patches/" in why
+    [saved] = world.runner.saved_patches.values()
+    assert "+line 19999" in saved
+    assert "+line 19999" not in why
