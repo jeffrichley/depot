@@ -375,7 +375,7 @@ class WaystationRunner:
         return Reaped(containers=containers, workspaces=workspaces)
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
-        """Push the run's preserved branch from the host clone, then drop it."""
+        """Rebase the run's preserved branch onto the default branch, push it, drop it."""
         hostgit.push_run(hostgit.clone_path(self._root, repo), url, run_id, branch)
 
     def series_changes(self, repo: str, run_id: str, base_sha: str) -> SeriesChanges:
@@ -384,10 +384,21 @@ class WaystationRunner:
             hostgit.clone_path(self._root, repo), run_id, base_sha
         )
 
+    def save_patch(self, repo: str, run_id: str, patch: str) -> str:
+        """Write `patch` to `<root>/.patches/<owner>/<name>/<run_id>.patch`."""
+        owner, name = repo.split("/")
+        path = self._root / ".patches" / owner / name / f"{run_id}.patch"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(patch)
+        except OSError as error:
+            raise RunnerError(f"the patch could not be saved: {error}") from error
+        return str(path)
+
     def force_push(
         self, repo: str, run_id: str, url: str, branch: str, expect_sha: str
     ) -> str:
-        """Force-push the run's preserved branch over `branch`, leased to `expect_sha`."""
+        """Rebase, then force-push the run's branch over `branch`, leased to `expect_sha`."""
         return hostgit.force_push_run(
             hostgit.clone_path(self._root, repo), url, run_id, branch, expect_sha
         )

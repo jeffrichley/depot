@@ -179,10 +179,11 @@ class Runner(Protocol):
         ...
 
     def push(self, repo: str, run_id: str, url: str, branch: str) -> None:
-        """Push the run's preserved series to `branch` on `url`, then drop the local ref.
+        """Rebase the run's series onto `url`'s default branch, push it to `branch`, drop the ref.
 
         Raises:
-            RunnerError: The push failed.
+            RunnerError: The series conflicts with the default branch, GitHub refused
+                it over workflow files after a rebase and one retry, or the push failed.
         """
         ...
 
@@ -191,6 +192,16 @@ class Runner(Protocol):
 
         Raises:
             RunnerError: The series could not be read.
+        """
+        ...
+
+    def save_patch(self, repo: str, run_id: str, patch: str) -> str:
+        """Save `patch` whole as a file on the host; return its path.
+
+        For a patch too big for one comment: the comment points at the file.
+
+        Raises:
+            RunnerError: The file could not be written.
         """
         ...
 
@@ -231,9 +242,10 @@ class Runner(Protocol):
     ) -> str:
         """Force-push the run's series to `branch`, only if it still sits at `expect_sha`.
 
-        Returns the pushed head's SHA and drops the local ref.
+        The series is first rebased onto the default branch, as `push` does. Returns the
+        pushed (rebased) head's SHA and drops the local ref.
 
         Raises:
-            RunnerError: The push failed, or `branch` moved since `expect_sha`.
+            RunnerError: As `push`, or `branch` moved since `expect_sha`.
         """
         ...

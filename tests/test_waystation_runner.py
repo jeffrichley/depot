@@ -78,6 +78,48 @@ def remote(tmp_path: Path) -> Path:
     return path
 
 
+def bare_copy(tmp_path: Path, remote: Path) -> Path:
+    """A bare clone of `remote` as it is now: the fake GitHub a run is pushed to."""
+    bare = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "clone", "--bare", "--quiet", str(remote), str(bare)], check=True
+    )
+    return bare
+
+
+def refuse_workflow_drift(bare: Path, log: Path, *, always: bool = False) -> None:
+    """Make `bare` refuse, as GitHub does an App, a ref whose workflows differ from main's.
+
+    With `always`, it refuses every ref, as when main keeps moving under the push.
+    """
+    drifted = (
+        "true"
+        if always
+        else 'git diff --quiet main "$new" -- .github/workflows; test $? -ne 0'
+    )
+    hook = bare / "hooks" / "pre-receive"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f"echo pushed >> {log}\n"
+        "while read old new ref; do\n"
+        f"  if {drifted}; then\n"
+        "    echo 'refusing to allow a GitHub App to create or update workflow "
+        "`.github/workflows/ci.yml` without `workflows` permission' >&2\n"
+        "    exit 1\n"
+        "  fi\n"
+        "done\n"
+    )
+    hook.chmod(0o755)
+
+
+def commit_on(path: Path, files: dict[str, str], message: str) -> None:
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text)
+    git(path, "add", "-A")
+    git(path, "commit", "--quiet", "-m", message)
+
+
 def make_runner(tmp_path: Path, agent: ScriptedAgent) -> WaystationRunner:
     return WaystationRunner(
         root=tmp_path / "clones",
@@ -132,8 +174,7 @@ def test_a_scripted_run_is_preserved_in_the_host_clone_and_pushed(
     assert result.series.commits == 1
     assert result.preserved == f"waystation/{result.run_id}"
 
-    bare = tmp_path / "bare.git"
-    subprocess.run(["git", "init", "--bare", "--quiet", str(bare)], check=True)
+    bare = bare_copy(tmp_path, remote)
     runner.push("o/r", result.run_id, str(bare), "depot/5-abc")
 
     assert git(bare, "log", "--format=%s", "depot/5-abc").splitlines()[0] == "feat: a"
@@ -667,3 +708,104 @@ def _refusing_server() -> Iterator[str]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def run_on_stale_base(
+    tmp_path: Path, remote: Path, files: dict[str, str]
+) -> tuple[WaystationRunner, str]:
+    """A series made on `remote`'s main, which then gains a workflow change."""
+    commit_on(remote, {".github/workflows/ci.yml": "v1\n"}, "ci: v1")
+    runner = make_runner(
+        tmp_path,
+        ScriptedAgent(commits=[ScriptedCommit("feat: a", files)], outcome=OUTCOME),
+    )
+    result = runner.implement(request(remote, [])).result
+    assert isinstance(result, RunSucceeded)
+    commit_on(remote, {".github/workflows/ci.yml": "v2\n"}, "ci: v2 (renovate)")
+    return runner, result.run_id
+
+
+def test_a_push_lands_after_main_changed_workflows_behind_the_run(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The series is rebased onto the fresh main first, so GitHub sees no workflow drift."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    bare = bare_copy(tmp_path, remote)
+    refuse_workflow_drift(bare, tmp_path / "hook.log")
+
+    runner.push("o/r", run_id, str(bare), "depot/5-abc")
+
+    assert git(bare, "merge-base", "--is-ancestor", "main", "depot/5-abc") == ""
+    assert git(bare, "log", "--format=%s", "depot/5-abc").splitlines()[0] == "feat: a"
+    assert git(bare, "show", "depot/5-abc:.github/workflows/ci.yml") == "v2"
+    clone = tmp_path / "clones" / "o" / "r"
+    assert git(clone, "branch", "--list", f"waystation/{run_id}") == ""
+
+
+def test_a_resolvers_force_push_is_rebased_onto_the_fresh_main_too(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The Resolver's push gets the same treatment, and reports the rebased tip."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    bare = bare_copy(tmp_path, remote)
+    refuse_workflow_drift(bare, tmp_path / "hook.log")
+    git(bare, "update-ref", "refs/heads/depot/5-abc", git(bare, "rev-parse", "main"))
+
+    pushed = runner.force_push(
+        "o/r", run_id, str(bare), "depot/5-abc", git(bare, "rev-parse", "main")
+    )
+
+    assert git(bare, "rev-parse", "depot/5-abc") == pushed
+    assert git(bare, "merge-base", "--is-ancestor", "main", "depot/5-abc") == ""
+
+
+def test_a_series_that_conflicts_with_the_new_main_is_a_clean_refusal_and_is_kept(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A conflict names the files, not git's output; the series stays in the host clone."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "mine\n"})
+    commit_on(remote, {"a.txt": "theirs\n"}, "feat: sibling")
+    bare = bare_copy(tmp_path, remote)
+
+    with pytest.raises(RunnerError) as refused:
+        runner.push("o/r", run_id, str(bare), "depot/5-abc")
+
+    assert "`a.txt`" in str(refused.value)
+    assert "CONFLICT" not in str(refused.value)
+    clone = tmp_path / "clones" / "o" / "r"
+    assert git(clone, "branch", "--list", f"waystation/{run_id}")
+    assert git(clone, "worktree", "list").count("\n") == 0  # no worktree is left behind
+    assert git(bare, "branch", "--list", "depot/5-abc") == ""
+
+
+def test_a_push_still_refused_for_workflows_is_retried_once_then_refused_cleanly(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Rebase and retry once; then a reason in Depot's words, with no git output."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    bare = bare_copy(tmp_path, remote)
+    log = tmp_path / "hook.log"
+    refuse_workflow_drift(bare, log, always=True)
+
+    with pytest.raises(RunnerError) as refused:
+        runner.push("o/r", run_id, str(bare), "depot/5-abc")
+
+    assert log.read_text().count("pushed") == 2
+    assert "default branch" in str(refused.value)
+    assert "remote:" not in str(refused.value)
+    assert "refusing to allow" not in str(refused.value)
+
+
+def test_a_series_main_already_has_is_a_clean_refusal_not_an_empty_push(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Rebasing drops commits main already has; a series left empty is never pushed."""
+    runner, run_id = run_on_stale_base(tmp_path, remote, {"a.txt": "1"})
+    commit_on(remote, {"a.txt": "1"}, "feat: same change landed by hand")
+    bare = bare_copy(tmp_path, remote)
+
+    with pytest.raises(RunnerError) as refused:
+        runner.push("o/r", run_id, str(bare), "depot/5-abc")
+
+    assert "nothing is left to push" in str(refused.value)
+    assert git(bare, "branch", "--list", "depot/5-abc") == ""

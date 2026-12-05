@@ -1,6 +1,7 @@
 """One Ticket's run, end to end: guard, claim, run, check, push, open the PR.
 
-A run whose agent exited non-zero, or whose series edits CI, escalates before any push.
+A run whose agent exited non-zero, or whose series edits CI, escalates before any push
+(`depot.ciguard`).
 
 Core logic only. It speaks to GitHub through the `Forge` and to waystation and host git
 through the `Runner`, so both are faked in its tests. A PR opens unclassified (no Tier,
@@ -36,6 +37,7 @@ from waystation.results import Failure
 
 from depot.assessor import RunnerAssessor
 from depot.bar import run_bar
+from depot.ciguard import abnormal_exit, ci_escalation
 from depot.config import HostConfig, RepoConfig, parse_repo_config
 from depot.forge.base import (
     AlreadyClaimedError,
@@ -68,9 +70,6 @@ TITLE_PATTERN = re.compile(
 )
 TITLE_MAX = 100
 TAIL_MAX = 1500
-# Paths Depot's App may not push, and how much patch fits in one escalation comment.
-CI_PREFIX = ".github/workflows/"
-PATCH_MAX = 50_000
 
 
 class RunRefusedError(Exception):
@@ -346,7 +345,10 @@ class _Attempt:
                     run_id,
                 )
             case RunSucceeded(agent=AgentExit(exit_code=code) as agent) if code != 0:
-                return self.escalate(self._abnormal_exit(result, agent), run_id)
+                return self.escalate(
+                    abnormal_exit(agent, result.outcome.summary, result.preserved),
+                    run_id,
+                )
             case RunSucceeded(series=series, preserved=preserved) if (
                 series is None or series.commits == 0 or preserved is None
             ):
@@ -357,26 +359,6 @@ class _Attempt:
             case RunSucceeded():
                 return self._open_pr(report, result)
         raise AssertionError("unreachable")  # pragma: no cover
-
-    def _abnormal_exit(
-        self, result: RunSucceeded[ImplementOutcome], agent: AgentExit
-    ) -> str:
-        """Why a run whose agent did not exit 0 is no success, with its summary.
-
-        Waystation returns the Outcome of an agent it stopped after the Outcome came in
-        (exit -1, `hanging`), as when the CLI waits on a background task. The Outcome is
-        still the agent's own word, and may say the work is unfinished.
-        """
-        how = " (stopped by waystation after it reported)" if agent.hanging else ""
-        kept = (
-            f"; its work is on {result.preserved} in the host clone"
-            if (result.preserved)
-            else ""
-        )
-        return (
-            f"the agent exited {agent.exit_code}{how}, so the run is not a success and "
-            f"opens no PR{kept}. Its summary: {result.outcome.summary}"
-        )
 
     def _limit_hit(self, failure: Failure, seen: str | None) -> LimitHit | None:
         """A limit hit the output hook saw, else one in the agent's failure tails."""
@@ -435,38 +417,20 @@ class _Attempt:
             return f"{result.preserved} in the host clone (pushing it failed: {error})"
         return f"`{self.forge.attempt_branch(self.number, result.run_id)}`"
 
-    def _ci_escalation(self, result: RunSucceeded[ImplementOutcome]) -> str | None:
-        """The reason to escalate instead of pushing, when the series edits CI.
-
-        Depot's App has no `workflows` permission, on purpose: an agent must not edit CI
-        to make itself pass. So such a series is never pushed; Jeff gets the files and
-        the patch to apply by hand.
-        """
-        base = result.base_sha
-        if base is None:
-            return "the run has no base commit, so its series cannot be checked for CI edits"
-        changes = self.runner.series_changes(self.repo, result.run_id, base)
-        ci = [p for p in changes.paths if p.startswith(CI_PREFIX)]
-        if not ci:
-            return None
-        patch = changes.patch
-        cut = ""
-        if len(patch) > PATCH_MAX:
-            patch, cut = patch[:PATCH_MAX], "\n(truncated)"
-        files = ", ".join(f"`{p}`" for p in ci)
-        return (
-            f"This change touches CI ({files}), which Depot's App may not push; apply "
-            f"the patch by hand. The full series is on `{result.preserved}` in the "
-            f"host clone.\n\n<details><summary>patch</summary>\n\n~~~~~diff\n{patch}"
-            f"{cut}\n~~~~~\n\n</details>"
-        )
-
     def _open_pr(
         self, report: ImplementReport, result: RunSucceeded[ImplementOutcome]
     ) -> RunReport:
         branch = self.forge.attempt_branch(self.number, result.run_id)
         try:
-            if (reason := self._ci_escalation(result)) is not None:
+            if (
+                reason := ci_escalation(
+                    self.runner,
+                    self.repo,
+                    result.run_id,
+                    result.base_sha,
+                    result.preserved,
+                )
+            ) is not None:
                 return self.escalate(reason, result.run_id)
             self.push(result.run_id)
             pr = self.forge.open_pr(
