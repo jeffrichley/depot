@@ -45,6 +45,10 @@ RUN uv python install 3.11 3.12 3.13 3.14
 # Claude Code, autoupdater off, at the version resolved when the image is built.
 ARG CLAUDE_CODE_VERSION
 ENV DISABLE_AUTOUPDATER=1
+# Subagents and shell commands run in the foreground. Headless, an agent that waits on a
+# background review ends its turn, and `--json-schema` then forces its report before the
+# review comes back, so findings were reported instead of fixed (quality-loop#64).
+ENV CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
 RUN test -n "$CLAUDE_CODE_VERSION" \
  && curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_CODE_VERSION" \
  && claude --version
