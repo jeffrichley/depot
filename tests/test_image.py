@@ -193,6 +193,13 @@ def test_the_recipe_turns_off_the_builtin_code_review() -> None:
     assert recipe.index("skillOverrides") > recipe.index("claude plugin install")
 
 
+def test_the_recipe_runs_subagents_in_the_foreground() -> None:
+    """Background tasks are off, so an agent waits for its reviews before reporting."""
+    recipe = (sandbox_image.RECIPE_DIR / "Dockerfile").read_text()
+
+    assert "ENV CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in recipe
+
+
 def test_build_without_versions_resolves_the_newest(
     cli: CliRunner, fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
