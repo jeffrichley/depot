@@ -451,3 +451,25 @@ def test_a_patch_too_big_for_a_comment_is_cut_and_attached_whole_as_a_file(
     saved = world.runner.saved_patches["run00001"]
     assert "+line 19999" in saved
     assert "+line 19999" not in reason
+
+
+def test_the_pr_body_run_section_names_the_transcript(world: World) -> None:
+    """Jeff can find the agent's full transcript from the PR."""
+    world.run()
+
+    [pr] = world.forge.pull_requests()
+    run_id = world.runner.pushes[0].run_id
+    assert world.runner.transcript_path(REPO, run_id) in world.forge.pr_body(pr)
+
+
+def test_an_escalation_names_the_transcript(world: World) -> None:
+    """A failed run's escalation says where the agent's transcript is."""
+    world.runner.script_failure("agent")
+
+    world.run()
+
+    reason = world.forge.escalation_reason(REPO, 5) or ""
+    claim = world.forge.read_claim(REPO, 5)
+    assert claim is not None
+    run_id = claim.run_id
+    assert world.runner.transcript_path(REPO, run_id) in reason

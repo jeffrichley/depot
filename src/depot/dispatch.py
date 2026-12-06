@@ -125,6 +125,7 @@ def pr_body(
     number: int,
     report: ImplementReport,
     result: RunSucceeded[ImplementOutcome],
+    transcript: str,
 ) -> str:
     """The templated PR body: closes, summary, leftovers, run facts, addendum SHA."""
     usage = result.agent.usage if result.agent else None
@@ -137,6 +138,7 @@ def pr_body(
         f"## Left uncommitted (not in this PR)\n\n{leftovers}\n\n"
         f"## Run\n\n"
         f"- run id: `{result.run_id}`\n"
+        f"- transcript: `{transcript}`\n"
         f"- cost: {cost}\n"
         f"- turns: {turns}\n"
         f"- time: {sum(result.elapsed.values()):.0f}s\n"
@@ -320,7 +322,10 @@ class _Attempt:
     host: HostConfig  # the Assessor's model, image pin and timeouts
 
     def escalate(self, reason: str, run_id: str) -> RunReport:
-        self.forge.escalate_ticket(self.repo, self.number, reason)
+        transcript = self.runner.transcript_path(self.repo, run_id)
+        self.forge.escalate_ticket(
+            self.repo, self.number, f"{reason}\n\nTranscript: `{transcript}`"
+        )
         return RunReport(Outcome.ESCALATED, reason, run_id=run_id)
 
     def release(self, reason: str, run_id: str) -> RunReport:
@@ -432,7 +437,12 @@ class _Attempt:
                 self.number,
                 branch,
                 conventional_title(result.outcome.pr_title, self.ticket_title),
-                pr_body(self.number, report, result),
+                pr_body(
+                    self.number,
+                    report,
+                    result,
+                    self.runner.transcript_path(self.repo, result.run_id),
+                ),
             )
             if kept:  # the PR is open, so the reviewed series' host ref has no use left
                 self.runner.drop_series(self.repo, result.run_id)

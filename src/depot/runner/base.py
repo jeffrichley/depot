@@ -8,6 +8,7 @@ core test; `WaystationRunner` is the real one.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Protocol
 
 from pydantic import BaseModel
@@ -243,6 +244,21 @@ class Runner(Protocol):
 
         Raises:
             RunnerError: The file could not be written.
+        """
+        ...
+
+    def transcript_path(self, repo: str, run_id: str, *, assessor: bool = False) -> str:
+        """Where the run's raw agent transcript is kept on the host.
+
+        The Assessor's runs keep theirs beside it, with `assessor` set.
+        """
+        ...
+
+    def prune_transcripts(self, before: datetime) -> int:
+        """Delete transcripts last written before `before`; return how many.
+
+        Raises:
+            RunnerError: One could not be listed or deleted.
         """
         ...
 

@@ -85,6 +85,10 @@ _Avoid_: merge queue (GitHub's feature), merger
 The agent run that replays a conflicting pull request's commits onto the current base, force-pushes the result to the same branch and sends it back through the **Bar**; at most twice per pull request. Like a **Ticket** run, it escalates when its agent exits non-zero, and a series that edits CI gets a **CI review** before it is pushed to the PR.
 _Avoid_: merger, rebaser
 
+**Transcript**:
+An agent run's raw stream-json lines, kept on the host as the run streams (`<clones root>/.transcripts/<owner>/<repo>/<run_id>.jsonl`; an **Assessor** run's ends `.assessor.jsonl`). It answers "why did the agent do X" after the sandbox is gone, so a **Ticket** or **Resolver** escalation and a PR's `## Run` section name its path. Pruned after 30 days.
+_Avoid_: log, session
+
 **Escalation**:
 Routing a **Ticket** or a pull request to Jeff because something broke and needs him: a failed or abnormal run, a CI change the **CI review** did not clear, a push refused, an image-broken latch, a **Pause** (the one mention is on the Pause issue), a **Resolver** that gave up, a lane head that cannot merge, or an **Assessor** that could not judge. It carries the `depot:needs-jeff` label and exactly one @mention of Jeff; repeats on later polls add none. The one rule: Jeff is notified only when something broke.
 _Avoid_: handoff, flagging

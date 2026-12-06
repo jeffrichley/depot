@@ -8,11 +8,13 @@ keeps the series on `waystation/<run_id>` in the host clone and Depot pushes it.
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
 import tempfile
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from waystation import (
@@ -53,6 +55,8 @@ from depot.runner.base import (
 )
 from depot.verdict import Verdict
 
+log = logging.getLogger(__name__)
+
 # Bounds so a hung docker or git cannot hold a slot forever; the agent's come from host
 # config.
 STAGE_TIMEOUT = 600.0
@@ -68,6 +72,37 @@ def state_root() -> Path:
     """Where host clones live: under Depot's XDG state home."""
     state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(state) / "depot" / "clones"
+
+
+def transcripts_dir(root: Path, repo: str) -> Path:
+    """Where `repo`'s run transcripts live on the host."""
+    owner, name = repo.split("/")
+    return root / ".transcripts" / owner / name
+
+
+class Transcript:
+    """One run's raw agent lines, appended to a file as they stream.
+
+    Each line is flushed as it arrives so a killed run leaves its record. A write that
+    fails is logged and never stops the run: the transcript is a record, not the work.
+    """
+
+    def __init__(self, directory: Path, suffix: str) -> None:
+        """Keep lines under `directory` as `<run_id><suffix>.jsonl`."""
+        self._directory = directory
+        self._suffix = suffix
+
+    def see(self, ctx: RunContext, line: AgentLine) -> None:
+        """Append a stdout line of the agent's stream-json, as the agent printed it."""
+        if line.stream != "stdout":
+            return
+        path = self._directory / f"{ctx.run_id}{self._suffix}.jsonl"
+        try:
+            self._directory.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as out:
+                out.write(line.raw.rstrip("\n") + "\n")
+        except OSError as error:
+            log.warning("could not write the transcript %s: %s", path, error)
 
 
 def check_init_line(raw: str) -> str | None:
@@ -199,7 +234,10 @@ class WaystationRunner:
                     f"`{request.setup}` exited {done.exit_code}: {tail}"
                 )
 
-        def skill_check(_ctx: RunContext, line: AgentLine) -> None:
+        transcript = Transcript(transcripts_dir(self._root, request.repo), "")
+
+        def skill_check(ctx: RunContext, line: AgentLine) -> None:
+            transcript.see(ctx, line)
             limit_watch.see(line.raw)
             problem = check_init_line(line.raw)
             if problem is not None:
@@ -260,7 +298,10 @@ class WaystationRunner:
             raise RunnerError("an Assessor run needs a PR number or a branch")
         models: list[str] = []
 
-        def see_model(_ctx: RunContext, line: AgentLine) -> None:
+        transcript = Transcript(transcripts_dir(self._root, request.repo), ".assessor")
+
+        def see_model(ctx: RunContext, line: AgentLine) -> None:
+            transcript.see(ctx, line)
             if (model := init_model(line.raw)) is not None:
                 models.append(model)
 
@@ -315,7 +356,10 @@ class WaystationRunner:
                     f"`{request.setup}` exited {done.exit_code}: {tail}"
                 )
 
-        def watch_limit(_ctx: RunContext, line: AgentLine) -> None:
+        transcript = Transcript(transcripts_dir(self._root, request.repo), "")
+
+        def watch_limit(ctx: RunContext, line: AgentLine) -> None:
+            transcript.see(ctx, line)
             limit_watch.see(line.raw)
 
         async def record_leftovers(ctx: RunContext, _exit: AgentExit) -> None:
@@ -421,6 +465,33 @@ class WaystationRunner:
         except OSError as error:
             raise RunnerError(f"the patch could not be saved: {error}") from error
         return str(path)
+
+    def transcript_path(self, repo: str, run_id: str, *, assessor: bool = False) -> str:
+        """Where the run's raw transcript is (or will be) on this host."""
+        suffix = ".assessor" if assessor else ""
+        return str(transcripts_dir(self._root, repo) / f"{run_id}{suffix}.jsonl")
+
+    def prune_transcripts(self, before: datetime) -> int:
+        """Delete transcripts last written before `before`; return the count.
+
+        Raises:
+            RunnerError: A transcript could not be listed or deleted.
+        """
+        cutoff = before.timestamp()
+        removed = 0
+        failures: list[str] = []
+        for path in (self._root / ".transcripts").glob("*/*/*.jsonl"):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    removed += 1
+            except OSError as error:  # one bad file never stops the rest
+                failures.append(f"{path}: {error}")
+        if failures:
+            raise RunnerError(
+                f"{len(failures)} transcripts could not be pruned: {failures[0]}"
+            )
+        return removed
 
     def force_push(
         self, repo: str, run_id: str, url: str, branch: str, expect_sha: str

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from waystation import (
     AgentExit,
@@ -93,6 +94,7 @@ class FakeRunner:
         default_factory=list
     )
     resolve_requests: list[ResolveRequest] = field(default_factory=list)
+    resolve_run_ids: list[str] = field(default_factory=list)
     force_pushes: list[ForcePush] = field(default_factory=list)
     _resolve_script: list[_ScriptedResolve] = field(default_factory=list)
     _resolve_heads: dict[str, _ScriptedResolve] = field(default_factory=dict)
@@ -107,6 +109,8 @@ class FakeRunner:
     _unavailable: str | None = None
     _assess_unavailable: str | None = None
     _runs: int = 0
+    prunes: list[datetime] = field(default_factory=list)
+    _prune_failure: str | None = None
 
     # --- Scripting ---
 
@@ -236,6 +240,10 @@ class FakeRunner:
     def script_unavailable(self, message: str) -> None:
         """Every run fails to start at all, as with no image on the host."""
         self._unavailable = message
+
+    def script_prune_failure(self, message: str) -> None:
+        """Pruning transcripts fails with `message`."""
+        self._prune_failure = message
 
     # --- Scripting the Assessor ---
 
@@ -395,6 +403,7 @@ class FakeRunner:
             raise RunnerError(self._resolve_unavailable)
         self._runs += 1
         run_id = f"res{self._runs:05d}"
+        self.resolve_run_ids.append(run_id)
         try:
             request.on_start(RunStarted(run_id=run_id, image=self.image))
         except Exception as exc:
@@ -444,6 +453,23 @@ class FakeRunner:
         """Keep the whole patch, as the real one writes a file; return its path."""
         self.saved_patches[run_id] = patch
         return f"/host/patches/{run_id}.patch"
+
+    def transcript_path(
+        self,
+        repo: str,  # noqa: ARG002 - one fake host
+        run_id: str,
+        *,
+        assessor: bool = False,
+    ) -> str:
+        """Where the real runner would keep the run's transcript."""
+        return f"/host/transcripts/{run_id}{'.assessor' if assessor else ''}.jsonl"
+
+    def prune_transcripts(self, before: datetime) -> int:
+        """Record the prune, or fail it."""
+        self.prunes.append(before)
+        if self._prune_failure is not None:
+            raise RunnerError(self._prune_failure)
+        return 0
 
     def push(
         self, repo: str, run_id: str, url: str, branch: str, *, keep: bool = False

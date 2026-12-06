@@ -8,7 +8,7 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -536,3 +536,48 @@ def test_host_config_type_is_what_steps_receive(world: WatchWorld) -> None:
     daemon.poll()
 
     assert got[0].repos == (REPO,)
+
+
+def test_watch_start_prunes_transcripts_older_than_thirty_days(
+    world: WatchWorld,
+) -> None:
+    """The first poll prunes once; later polls leave transcripts alone."""
+    world.watch(polls=3)
+
+    assert world.runner.prunes == [world.clock() - timedelta(days=30)]
+
+
+def test_a_failed_prune_does_not_stop_the_poll_and_shows_in_status(
+    world: WatchWorld,
+) -> None:
+    """A prune that fails is recorded for `depot status`, and Tickets still run."""
+    world.add_ticket(1)
+    world.runner.script_prune_failure("disk gone")
+
+    world.watch()
+
+    assert world.runner.requests  # the Ticket still ran
+    assert "disk gone" in (world.host_state.transcript_prune_error() or "")
+
+
+def test_a_later_successful_prune_clears_the_recorded_failure(
+    world: WatchWorld,
+) -> None:
+    """A prune that passes on restart removes the status line a failed one left."""
+    world.host_state.set_transcript_prune_error("disk gone")
+
+    world.watch()
+
+    assert world.host_state.transcript_prune_error() is None
+
+
+def test_a_recovered_orphan_escalation_names_the_runs_transcript(
+    world: WatchWorld,
+) -> None:
+    """The dead run's record is the one thing Jeff wants after a restart."""
+    world.leave_orphan(1, "aaaa1111")
+
+    world.watch()
+
+    reason = world.forge.escalation_reason(REPO, 1) or ""
+    assert world.runner.transcript_path(REPO, "aaaa1111") in reason

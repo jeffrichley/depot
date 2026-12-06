@@ -302,3 +302,11 @@ def test_the_agent_bounds_come_from_the_host_config(world: World) -> None:
 
     [request] = world.runner.requests
     assert (request.agent_wall, request.agent_silence) == (45 * 60, 10 * 60)
+
+
+def test_a_prune_failure_survives_a_restart(tmp_path: Path) -> None:
+    """`depot status` runs in another process, so the error is in the file."""
+    path = tmp_path / "host.json"
+    FileHostState(path).set_transcript_prune_error("disk gone")
+
+    assert FileHostState(path).transcript_prune_error() == "disk gone"

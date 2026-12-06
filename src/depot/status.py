@@ -325,6 +325,8 @@ def build_status(  # noqa: PLR0913 - the sources one read draws on
                 action="rebuild the image with `depot image build`; a passing build resumes claiming",
             )
         )
+    if (prune_error := host_state.transcript_prune_error()) is not None:
+        errors.append(f"pruning old run transcripts failed: {prune_error}")
     return Status(
         host=host_info(
             host_name=host_name,

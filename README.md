@@ -20,4 +20,6 @@ Onboarding a repo: observe first. Put `auto_merge = false` in its `depot.toml` a
 
 `depot watch` can be woken by signed GitHub webhooks (`webhook_port` in the host config, `DEPOT_WEBHOOK_SECRET` in the environment); `docs/webhooks.md` has the Tailscale Funnel and App settings.
 
+Run transcripts: every agent run's raw stream-json lines (Ticket, Resolver and Assessor runs, pre-PR CI reviews) are appended as they stream to `$XDG_STATE_HOME/depot/clones/.transcripts/<owner>/<repo>/<run_id>.jsonl` (default `~/.local/state/depot/clones/...`; an Assessor run's is `<run_id>.assessor.jsonl`), so a killed run keeps its partial record. The PR's `## Run` section and escalation comments name the path. `depot watch` deletes transcripts older than 30 days at start; a failed prune shows in `depot status` errors. Details: `docs/running-as-a-service.md`.
+
 `depot watch` runs the daemon; `depot upgrade` upgrades the package, rebuilds the sandbox image and restarts the daemon. Service definitions for systemd (WSL) and launchd (Mac), and the daily image refresh: `docs/running-as-a-service.md`.
