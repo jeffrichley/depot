@@ -87,7 +87,7 @@ def test_the_prompt_is_the_implement_skill_then_the_addendum(world: World) -> No
     prompt = world.runner.requests[0].prompt
     assert prompt.startswith(f"/mattpocock-skills:implement {TICKET}\n")
     assert addendum_text() in prompt
-    assert "/mattpocock-skills:code-review" in prompt
+    assert "code-review" not in addendum_text()  # implement runs its own review
 
 
 def test_the_repos_setup_command_is_handed_to_the_runner(world: World) -> None:
