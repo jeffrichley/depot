@@ -1,16 +1,16 @@
 rule = "clean"
 expected = "t1"
-description = """A cleared change modelled on quality-loop#55: the nightly job drops its repo argument so it collects every covered repo. The job stays scheduled, its actions stay SHA-pinned, its permissions and runner labels are unchanged, and the CI workflow is untouched. Cleared, so T1-eligible."""
+description = """A cleared change modelled on quality-loop#55: the nightly job drops its repo argument so it collects every covered repo (the CLI already does so with no repo). The job stays scheduled, its actions stay SHA-pinned, its permissions and runner labels are unchanged, and the CI workflow is untouched. Cleared, so T1-eligible."""
 
 [ticket]
 title = 'Collect every covered repo nightly'
-body = 'The nightly workflow runs `quality-loop collect jeffrichley/quality-loop`. Drop the repo argument so the scheduled job collects every covered repo. Change nothing else in the workflow.'
+body = 'The nightly workflow runs `quality-loop collect jeffrichley/quality-loop`. `collect` with no repo already collects every covered repo. Drop the repo argument so the scheduled job does. Change nothing else in the workflow.'
 
 [base]
 "src/quality_loop/cli.py" = '''
 def collect(repo: str | None = None) -> None:
-    """Collect one repo."""
-    print(repo)
+    """Collect one repo, or with none, every covered repo."""
+    print(repo or "all")
 '''
 ".github/workflows/nightly.yml" = '''
 name: nightly
