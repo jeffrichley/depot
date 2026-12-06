@@ -298,12 +298,12 @@ def test_a_repo_with_an_unsound_gate_is_never_merged(world: WatchWorld) -> None:
 @pytest.mark.parametrize(
     "toml",
     ["auto_merge = false\n", None, "auto_merge = ["],
-    ids=["brake on", "depot.toml missing", "depot.toml invalid"],
+    ids=["observe mode on", "depot.toml missing", "depot.toml invalid"],
 )
 def test_a_queued_pr_leaves_the_lane_when_depot_toml_stops_allowing_auto_merge(
     world: WatchWorld, toml: str | None
 ) -> None:
-    """The brake (or a missing or broken depot.toml) set after the Bar stamped a PR
+    """Observe mode (or a missing or broken depot.toml) set after the Bar stamped a PR
     still stops it: the lane reads the default branch again and sends it to Jeff."""
     [pr] = open_prs(world, DOCS)
     world.forge.run_ci(pr, True)
@@ -332,7 +332,7 @@ def test_observe_mode_keeps_the_real_tier_and_merges_nothing(
     assert world.forge.merged_prs(REPO) == []
 
 
-def test_the_brake_set_after_the_stamp_holds_a_queued_pr_at_its_tier(
+def test_observe_mode_set_after_the_stamp_holds_a_queued_pr_at_its_tier(
     world: WatchWorld,
 ) -> None:
     """Brake on after a T0 was stamped: it is held for Jeff, still T0, never merged."""

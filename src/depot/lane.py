@@ -3,7 +3,7 @@
 The lane is rebuilt from the Forge on every poll (`Forge.lane_queue`), so a restart
 resumes the same head. `MergeLane.advance` moves the head one step per poll. Each
 step first re-reads `depot.toml` from the default branch: a missing or invalid one, or
-`auto_merge = false` set after the Bar stamped the PR, sends it to Jeff (the brake
+`auto_merge = false` set after the Bar stamped the PR, sends it to Jeff (observe mode
 stops queued PRs too): a missing or invalid file as T2, observe mode as a hold that
 keeps the PR's T0/T1 label and adds `depot:needs-jeff`, which takes it out of the
 queue. Merging is the only thing `auto_merge = false` stops; a Tier label alone
@@ -118,6 +118,7 @@ class MergeLane:
             # Observe mode holds the merge, not the Tier: keep the label, hold the PR.
             self.forge.set_tier(
                 ref,
+                # A queued PR always has a T0/T1 label; T1 is only the unreachable fallback.
                 self.forge.read_tier(ref) or Tier.T1,
                 "`auto_merge = false` in depot.toml (observe mode), so it would have "
                 "auto-merged but is held for Jeff.",

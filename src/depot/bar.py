@@ -287,6 +287,7 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         and lines <= config.t0_max_lines
     )
     observe = not config.auto_merge
+    t0_reason = f"every file is a T0 path, {lines} changed lines"
     if fired and not observe:
         return Decision(
             Tier.T2,
@@ -298,7 +299,7 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
     if is_t0 and not fired and not observe:
         return Decision(
             Tier.T0,
-            (f"every file is a T0 path, {lines} changed lines",),
+            (t0_reason,),
             files,
             DecidingPath.T0_RULE,
         )
@@ -309,7 +310,7 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         tier, reasons, path = Tier.T2, tuple(r for _, r in fired), fired[0][0]
     elif is_t0:
         tier = Tier.T0
-        reasons = (f"every file is a T0 path, {lines} changed lines",)
+        reasons = (t0_reason,)
         path = DecidingPath.T0_RULE
     else:
         tier, reasons = verdict.tier, verdict.reasons
@@ -412,16 +413,16 @@ def run_bar(
         assessor=assessor or NoAssessor(),
         paused=forge.pause_issue(pr.repo),
     )
-    held = forge.read_tier(pr)
-    if held is not None and held.rank > decision.tier.rank:
+    prior = forge.read_tier(pr)
+    if prior is not None and prior.rank > decision.tier.rank:
         decision = replace(
             decision,
-            held=False,  # T2 waits for Jeff anyway
-            tier=held,
+            held=decision.held and prior is not Tier.T2,  # T2 waits for Jeff anyway
+            tier=prior,
             reasons=(
                 *decision.reasons,
                 f"this assessment gives {decision.tier.value.upper()}, but Depot never "
-                f"lowers a Tier, so the PR stays {held.value.upper()}",
+                f"lowers a Tier, so the PR stays {prior.value.upper()}",
             ),
         )
     image = claim.image_tag if claim is not None else "unknown"

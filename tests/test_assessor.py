@@ -279,7 +279,7 @@ def test_auto_merge_false_still_runs_the_assessor_and_records_its_tier(
 
 
 def test_a_t2_verdict_under_auto_merge_false_is_recorded_as_t2(world: World) -> None:
-    """The recorded verdict Tier is the Assessor's, not the brake's."""
+    """The recorded verdict Tier is the Assessor's, not a rule's."""
     world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
     world.runner.script_verdict({"complexity": "high"})
 
@@ -316,7 +316,7 @@ def test_observe_mode_judges_a_pr_a_protected_path_already_made_t2(
 def test_observe_mode_with_no_script_rule_records_that_none_fired(
     world: World,
 ) -> None:
-    """The brake alone is not a script rule: the record says so."""
+    """Observe mode alone is not a script rule: the record says so."""
     world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
     world.runner.script_verdict()
 

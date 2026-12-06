@@ -256,7 +256,7 @@ class _Clears:
 
 
 def test_auto_merge_false_keeps_the_real_tier_and_holds_the_merge() -> None:
-    """Observe mode: the Bar's own T1 stays T1; the brake only holds the merge."""
+    """Observe mode: the Bar's own T1 stays T1; observe mode only holds the merge."""
     diff = PullRequestDiff(head_sha="h", files=(change("src/a.py", "@@\n+a"),))
 
     decision = decide(
@@ -304,7 +304,7 @@ def test_auto_merge_true_never_holds() -> None:
 
 
 def test_observe_mode_asks_the_assessor_whatever_script_rules_fired() -> None:
-    """A Protected path, a docs PR and a suppression are all judged under the brake."""
+    """A Protected path, a docs PR and a suppression are all judged in observe mode; a rule or T0 still sets the Tier."""
     off = parse_repo_config("auto_merge = false")
     for files, tier in [
         ((change("justfile", "@@\n+a"),), Tier.T2),
@@ -341,7 +341,7 @@ def test_a_paused_repo_in_observe_mode_is_not_assessed() -> None:
 
 
 def test_the_record_says_whether_script_rules_fired() -> None:
-    """Under the brake alone: False. With a Protected path beside it: True."""
+    """Observe mode alone: False. With a Protected path beside it: True."""
     off = parse_repo_config("auto_merge = false")
     src = (change("src/a.py", "@@\n+a"),)
     protected = (change("justfile", "@@\n+a"),)

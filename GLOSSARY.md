@@ -78,7 +78,7 @@ The Bar's deterministic rules, as opposed to the **Assessor**'s judgement: a Pau
 _Avoid_: hard rules
 
 **Agreement**:
-A recorded Assessor verdict (the Tier label too, in **Observe mode**, apart from a rule that made the PR T2) that matched what Jeff did with the pull request: a T1 verdict he merged unchanged (no commit by anyone but Depot after the verdict), or a T2 verdict he changed or closed. Counted over a repo's last 30 Depot PRs that Jeff acted on, and shown by `depot status` as `agreed X of Y`. About 10 is the signal to turn `auto_merge` on after starting a repo with it off (observe first). Under observe mode the **Assessor** judges every unpaused PR, including one a Protected path or suppression made T2 anyway; the **Decision record** says whether script rules fired, so the two can be told apart.
+A recorded Assessor verdict that matched what Jeff did with the pull request: a T1 verdict he merged unchanged (no commit by anyone but Depot after the verdict), or a T2 verdict he changed or closed. Counted over a repo's last 30 Depot PRs that Jeff acted on, and shown by `depot status` as `agreed X of Y`. About 10 is the signal to turn `auto_merge` on after starting a repo with it off (observe first). In **Observe mode** the PR keeps its real Tier label, and the comparison reads the verdict Tier recorded in the **Decision record** (`assessed_tier`), which is the label unless a rule settled it. The **Assessor** judges every unpaused PR, including one a Protected path or suppression made T2 anyway; the **Decision record** says whether script rules fired, so the two can be told apart.
 _Avoid_: accuracy, hit rate
 
 **Merge lane**:
