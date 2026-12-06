@@ -66,15 +66,19 @@ Jeff's rules the **Assessor** follows to decide T1 or T2.
 _Avoid_: prompt, policy
 
 **Decision record**:
-The machine-readable facts behind a **Tier**: the deciding rule, the **Assessor**'s verdict enums, **Playbook** hash, model, image, classified head, and whether script rules fired beside the observe brake. Kept as a trailing marker in the PR's why-comment so `depot export` can read it back from GitHub.
+The machine-readable facts behind a **Tier**: the deciding rule, the **Assessor**'s verdict enums, **Playbook** hash, model, image, classified head, and whether script rules fired beside observe mode. Kept as a trailing marker in the PR's why-comment so `depot export` can read it back from GitHub.
 _Avoid_: verdict log, audit trail
 
+**Observe mode**:
+A repo with `auto_merge = false` in `depot.toml`. It holds the merge, not the **Tier**: the **Bar** labels the PR with its real Tier (T0, T1 or T2, computed exactly as with auto-merge on), and a T0 or T1 also gets `depot:needs-jeff` and a why-comment saying it would have auto-merged but is held. That hold is a **Review**: no @mention, and the **Merge lane** never takes it. The **Assessor** judges every unpaused PR so its verdict is recorded. Turning `auto_merge` on later does not release PRs already held: removing `depot:needs-jeff` from one puts it in the lane on the next poll.
+_Avoid_: brake tier, T2 by observe
+
 **Script rules**:
-The Bar's deterministic rules, as opposed to the **Assessor**'s judgement: a Pause, an edited Ticket, a PR with no files, a Protected path, a suppression, the T0 paths. `auto_merge = false` (observe mode) is not one: it is a brake that holds every PR at T2. The **Decision record** keeps whether any script rule fired.
+The Bar's deterministic rules, as opposed to the **Assessor**'s judgement: a Pause, an edited Ticket, a PR with no files, a Protected path, a suppression, the T0 paths. `auto_merge = false` (**Observe mode**) is not one: it holds the merge and leaves the Tier alone. The **Decision record** keeps whether any script rule fired.
 _Avoid_: hard rules
 
 **Agreement**:
-A recorded Assessor verdict that matched what Jeff did with the pull request: a T1 verdict he merged unchanged (no commit by anyone but Depot after the verdict), or a T2 verdict he changed or closed. Counted over a repo's last 30 Depot PRs that Jeff acted on, and shown by `depot status` as `agreed X of Y`. About 10 is the signal to turn `auto_merge` on after starting a repo with it off (observe first). Under observe mode the **Assessor** judges every unpaused PR, including one a Protected path or suppression made T2 anyway; the **Decision record** says whether script rules fired, so the two can be told apart.
+A recorded Assessor verdict (the Tier label too, in **Observe mode**, apart from a rule that made the PR T2) that matched what Jeff did with the pull request: a T1 verdict he merged unchanged (no commit by anyone but Depot after the verdict), or a T2 verdict he changed or closed. Counted over a repo's last 30 Depot PRs that Jeff acted on, and shown by `depot status` as `agreed X of Y`. About 10 is the signal to turn `auto_merge` on after starting a repo with it off (observe first). Under observe mode the **Assessor** judges every unpaused PR, including one a Protected path or suppression made T2 anyway; the **Decision record** says whether script rules fired, so the two can be told apart.
 _Avoid_: accuracy, hit rate
 
 **Merge lane**:
@@ -94,7 +98,7 @@ Routing a **Ticket** or a pull request to Jeff because something broke and needs
 _Avoid_: handoff, flagging
 
 **Review**:
-A pull request that is T2 only because it awaits Jeff's judgement, nothing having broken: observe mode (`auto_merge = false`), a Protected path, a suppression, an **Assessor** T2 verdict, or a PR held T2 by a **Pause** (the Pause itself already mentioned Jeff). It carries `depot:needs-jeff` and the why-comment, whose first line reads "Waiting for Jeff's review", with no @mention and no digest. The label is the queue: `depot status` shows it under "waits on Jeff", and GitHub's PR search by label lists it.
+A pull request that waits on Jeff only because it awaits Jeff's judgement, nothing having broken: a T0 or T1 held by observe mode (`auto_merge = false`; it keeps its T0/T1 label), a Protected path, a suppression, an **Assessor** T2 verdict, or a PR held T2 by a **Pause** (the Pause itself already mentioned Jeff). It carries `depot:needs-jeff` and the why-comment, whose first line reads "Waiting for Jeff's review", with no @mention and no digest. The label is the queue: `depot status` shows it under "waits on Jeff", and GitHub's PR search by label lists it.
 _Avoid_: Escalation (nothing broke), notification
 
 **Revert**:
