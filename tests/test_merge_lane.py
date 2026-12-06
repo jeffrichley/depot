@@ -298,12 +298,12 @@ def test_a_repo_with_an_unsound_gate_is_never_merged(world: WatchWorld) -> None:
 @pytest.mark.parametrize(
     "toml",
     ["auto_merge = false\n", None, "auto_merge = ["],
-    ids=["brake on", "depot.toml missing", "depot.toml invalid"],
+    ids=["observe mode on", "depot.toml missing", "depot.toml invalid"],
 )
 def test_a_queued_pr_leaves_the_lane_when_depot_toml_stops_allowing_auto_merge(
     world: WatchWorld, toml: str | None
 ) -> None:
-    """The brake (or a missing or broken depot.toml) set after the Bar stamped a PR
+    """Observe mode (or a missing or broken depot.toml) set after the Bar stamped a PR
     still stops it: the lane reads the default branch again and sends it to Jeff."""
     [pr] = open_prs(world, DOCS)
     world.forge.run_ci(pr, True)
@@ -314,6 +314,56 @@ def test_a_queued_pr_leaves_the_lane_when_depot_toml_stops_allowing_auto_merge(
     assert world.forge.merged_prs(REPO) == []
     assert world.forge.pr_escalated(pr)
     assert world.forge.merged_prs(REPO) == []
+
+
+def test_observe_mode_keeps_the_real_tier_and_merges_nothing(
+    world: WatchWorld,
+) -> None:
+    """`auto_merge = false` holds the merge, not the tier: T0 and T1 stay labelled so."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    first, second = open_prs(world, DOCS, SOURCE)
+    world.forge.run_ci(first, True)
+    world.forge.run_ci(second, True)
+
+    world.watch(polls=4)
+
+    tiers = [world.forge.tier_of(p) for p in world.forge.pull_requests()]
+    assert tiers == [Tier.T0, Tier.T1]
+    assert world.forge.merged_prs(REPO) == []
+
+
+def test_observe_mode_set_after_the_stamp_holds_a_queued_pr_at_its_tier(
+    world: WatchWorld,
+) -> None:
+    """Brake on after a T0 was stamped: it is held for Jeff, still T0, never merged."""
+    [pr] = open_prs(world, DOCS)
+    world.forge.run_ci(pr, True)
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+
+    world.watch(polls=3)
+
+    assert world.forge.tier_of(world.forge.pull_requests()[0]) is Tier.T0
+    assert world.forge.pr_escalated(pr)
+    assert world.forge.merged_prs(REPO) == []
+
+
+def test_turning_auto_merge_on_leaves_held_prs_with_jeff_until_released(
+    world: WatchWorld,
+) -> None:
+    """A PR held by observe mode stays held after the flip; removing its needs-jeff
+    label releases it into the lane."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    [pr] = open_prs(world, DOCS)
+    world.forge.run_ci(pr, True)
+    world.watch(polls=2)
+    world.forge.add_repo(REPO, depot_toml="auto_merge = true\n")
+
+    world.watch(polls=3)
+    assert world.forge.merged_prs(REPO) == []
+
+    world.forge.release_hold(pr)
+    world.watch(polls=3)
+    assert world.forge.merged_prs(REPO) == [pr.number]
 
 
 # --- re-stamp vs re-assess is decided by diff identity (a pure unit) -----------------

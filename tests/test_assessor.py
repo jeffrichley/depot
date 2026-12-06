@@ -263,7 +263,7 @@ def test_the_playbook_carries_the_seven_rules_and_every_verdict_field() -> None:
 def test_auto_merge_false_still_runs_the_assessor_and_records_its_tier(
     world: World,
 ) -> None:
-    """Observe first: T2 by the brake, the Assessor's T1 kept for `depot status`."""
+    """Observe first: labelled with the Assessor's own T1, held, and recorded."""
     world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
     world.runner.script_verdict()
 
@@ -272,14 +272,14 @@ def test_auto_merge_false_still_runs_the_assessor_and_records_its_tier(
     decision = world.forge.read_decision(
         PullRequestRef(repo=REPO, number=pr_of(world).number)
     )
-    assert tier(world) is Tier.T2
+    assert tier(world) is Tier.T1
     assert world.forge.pr_escalated(pr_of(world))
     assert decision is not None
     assert decision.verdict_tier is Tier.T1
 
 
 def test_a_t2_verdict_under_auto_merge_false_is_recorded_as_t2(world: World) -> None:
-    """The recorded verdict Tier is the Assessor's, not the brake's."""
+    """The recorded verdict Tier is the Assessor's, not a rule's."""
     world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
     world.runner.script_verdict({"complexity": "high"})
 
@@ -316,7 +316,7 @@ def test_observe_mode_judges_a_pr_a_protected_path_already_made_t2(
 def test_observe_mode_with_no_script_rule_records_that_none_fired(
     world: World,
 ) -> None:
-    """The brake alone is not a script rule: the record says so."""
+    """Observe mode alone is not a script rule: the record says so."""
     world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
     world.runner.script_verdict()
 

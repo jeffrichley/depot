@@ -409,6 +409,32 @@ def test_a_t1_verdict_jeff_merged_unchanged_agrees(world: WatchWorld) -> None:
     assert (agreement(world)["agreed"], agreement(world)["judged"]) == (1, 1)
 
 
+def test_a_t1_held_by_observe_mode_that_jeff_merged_unchanged_agrees(
+    world: WatchWorld,
+) -> None:
+    """The Bar's own T1 label (held, not T2) is the verdict Jeff's call is compared to."""
+    pr = world.forge.add_merged_pr(
+        REPO,
+        13,
+        tier=Tier.T1,
+        merged_by="jeffrichley",
+        merged_at=world.clock() - timedelta(minutes=13),
+    )
+    world.forge.record_decision(
+        pr,
+        DecisionRecord(
+            tier=Tier.T1,
+            path=DecidingPath.ASSESSOR,
+            classified_sha="a" * 40,
+            assessed_tier=Tier.T1,
+        ),
+    )
+
+    row = agreement(world)
+
+    assert (row["agreed"], row["judged"]) == (1, 1)
+
+
 def test_a_t1_verdict_jeff_changed_or_closed_disagrees(world: WatchWorld) -> None:
     """T1 verdict, Jeff pushed commits before merging, or closed it: no agreement."""
     judged_pr(world, 11, Tier.T1, human_commits=2)

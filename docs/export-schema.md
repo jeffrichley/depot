@@ -75,8 +75,8 @@ Tier and how it was reached
 | --- | --- |
 | `tier` | `t0`, `t1`, `t2`: the Tier label, or `null` while the Bar has not classified the PR (it cannot merge) |
 | `tier_marked` | `false` when `tier` is `null` |
-| `deciding_path` | The rule that settled the Tier: `pause`, `auto_merge_off`, `edited_ticket`, `no_files`, `protected_path`, `suppression`, `t0_rule`, `assessor`, `fail_closed`. With several rules stacked, the first that fired (in that order, up to `suppression`). Under `auto_merge_off` (observe mode) the Assessor judges every unpaused PR whatever else fired, so `verdict` is set while `tier` stays `t2` |
-| `script_rules_fired` | A rule besides `auto_merge = false` fired (Protected path, suppression, edited Ticket, no files, Pause), so the PR was T2 anyway. Lets a report separate PRs the Assessor alone would have judged from those a script rule held. `null` for a decision from before it was kept |
+| `deciding_path` | The rule that settled the Tier: `pause`, `auto_merge_off`, `edited_ticket`, `no_files`, `protected_path`, `suppression`, `t0_rule`, `assessor`, `fail_closed`. With several rules stacked, the first that fired (in that order, up to `suppression`). `auto_merge_off` is no longer written: observe mode (`auto_merge = false`) holds the merge but leaves the Tier and its deciding rule alone (an older record may still say it, with `tier` `t2`). Under observe mode the Assessor judges every unpaused PR whatever else fired, so `verdict` is set even where a rule or T0 settled `tier` |
+| `script_rules_fired` | A rule fired (Protected path, suppression, edited Ticket, no files, Pause), so the PR was T2 whatever the mode. Lets a report separate PRs the Assessor alone would have judged from those a script rule held. `null` for a decision from before it was kept |
 | `playbook_sha`, `model` | Only when the Assessor judged |
 | `image_tag` | The Sandbox image of the run |
 | `classified_sha` | The head the Tier holds for |

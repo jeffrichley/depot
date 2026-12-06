@@ -371,6 +371,19 @@ def test_a_review_t2_is_labelled_and_says_it_waits_without_a_mention(
     assert first_line.startswith("Waiting for Jeff's review")
 
 
+def test_a_held_t1_keeps_its_label_and_waits_for_review_without_a_mention(
+    forge: GitHubForge, issues: FakeIssues
+) -> None:
+    """Observe mode: t1 plus needs-jeff, "Waiting for Jeff's review", no @."""
+    forge.set_tier(PR, Tier.T1, "held", held=True)
+
+    assert sorted(issues.labels) == ["depot:needs-jeff", "depot:t1"]
+    body = issues.comments[0]["body"]
+    assert "@" not in body
+    first_line = body.split("<!-- depot:why -->\n")[1].splitlines()[0]
+    assert first_line.startswith("Waiting for Jeff's review")
+
+
 def test_an_escalated_t2_mentions_the_owner_once_across_restamps(
     forge: GitHubForge, issues: FakeIssues
 ) -> None:

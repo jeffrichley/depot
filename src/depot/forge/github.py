@@ -877,18 +877,26 @@ class GitHubForge:
         return max(found, key=lambda t: t.rank, default=None)
 
     def set_tier(
-        self, pr: PullRequestRef, tier: Tier, why: str, *, escalation: bool = False
+        self,
+        pr: PullRequestRef,
+        tier: Tier,
+        why: str,
+        *,
+        escalation: bool = False,
+        held: bool = False,
     ) -> None:
         """Make `tier` the PR's only Tier label, then write or edit its why-comment.
 
         A T2 says "Waiting for Jeff's review"; one stamped as an `escalation` instead
-        @-mentions the owner, since something broke.
+        @-mentions the owner, since something broke. A T0/T1 `held` by observe mode
+        keeps its Tier label but is stamped like a review-only T2.
         """
+        waits = tier is Tier.T2 or held
         wanted = {TIER_LABELS[tier]}
         every = {*TIER_LABELS.values(), LABEL_NEEDS_JEFF}
-        if tier is Tier.T2:
+        if waits:
             wanted.add(LABEL_NEEDS_JEFF)
-            every.add(LABEL_MERGING)  # T2 leaves the lane; T0/T1 keep a head's mark
+            every.add(LABEL_MERGING)  # leaves the lane; T0/T1 keep a head's mark
         # Add before removing: a crash in between must never leave a classified PR
         # with no Tier label, which would read as unclassified and could be lowered.
         self._call(
@@ -906,7 +914,7 @@ class GitHubForge:
                 f"unlabel {pr.repo}#{pr.number}",
                 ok_statuses=(404,),
             )
-        first = _t2_line(pr.repo, escalation) if tier is Tier.T2 else ""
+        first = _t2_line(pr.repo, escalation and tier is Tier.T2) if waits else ""
         body = f"{COMMENT_MARK}\n{WHY_MARK}\n{first}{why}"
         existing = next(
             (c for c in self._comments(pr.repo, pr.number) if WHY_MARK in c["body"]),
@@ -943,7 +951,10 @@ class GitHubForge:
         )
 
     def lane_queue(self, repo: str) -> list[LanePR]:
-        """Open `depot/*` PRs labelled t0 or t1 whose Ticket is in review, FIFO."""
+        """Open `depot/*` PRs labelled t0 or t1 whose Ticket is in review, FIFO.
+
+        A T0/T1 also labelled `depot:needs-jeff` is held by observe mode: not queued.
+        """
         tiers = {TIER_LABELS[Tier.T0], TIER_LABELS[Tier.T1]}
         queue: list[LanePR] = []
         for data in paged(
@@ -951,7 +962,7 @@ class GitHubForge:
         ):
             labels = {label["name"] for label in data["labels"]}
             number = ticket_of_branch(data["head"]["ref"])
-            if not labels & tiers or number is None:
+            if not labels & tiers or LABEL_NEEDS_JEFF in labels or number is None:
                 continue
             ref = PullRequestRef(repo=repo, number=int(data["number"]))
             why = self._why_comment(ref)

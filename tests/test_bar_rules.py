@@ -229,11 +229,10 @@ def test_a_protected_file_never_reaches_the_assessor() -> None:
     assert decide_for(change("justfile", "@@\n+a"), assessor=Clears()) is Tier.T2
 
 
-def test_auto_merge_false_edit_and_empty_diff_are_each_t2() -> None:
-    """The brake, a mid-run edit and a PR with no files all stop T0."""
+def test_edit_and_empty_diff_are_each_t2() -> None:
+    """A mid-run edit and a PR with no files both stop T0."""
     docs = change("README.md", "@@\n+a")
 
-    assert decide_for(docs, config=parse_repo_config("auto_merge = false")) is Tier.T2
     assert decide_for(docs, edited=True) is Tier.T2
     assert decide_for() is Tier.T2
 
@@ -256,8 +255,8 @@ class _Clears:
         return Assessment(Tier.T1, ("cleared",))
 
 
-def test_auto_merge_false_still_asks_the_assessor_and_records_its_tier() -> None:
-    """Observe first: the PR is T2 by the brake, and the Assessor's own T1 is kept."""
+def test_auto_merge_false_keeps_the_real_tier_and_holds_the_merge() -> None:
+    """Observe mode: the Bar's own T1 stays T1; observe mode only holds the merge."""
     diff = PullRequestDiff(head_sha="h", files=(change("src/a.py", "@@\n+a"),))
 
     decision = decide(
@@ -268,18 +267,49 @@ def test_auto_merge_false_still_asks_the_assessor_and_records_its_tier() -> None
         assessor=_Clears(),
     )
 
-    assert decision.tier is Tier.T2
-    assert decision.path is DecidingPath.AUTO_MERGE_OFF
+    assert decision.tier is Tier.T1
+    assert decision.held
+    assert decision.path is DecidingPath.ASSESSOR
+    assert "observe mode" in render_why(decision, "tag")
     assert decision_record(decision, "tag", "h").assessed_tier is Tier.T1
 
 
+def test_auto_merge_false_leaves_a_t2_tier_alone() -> None:
+    """A Protected path is T2 in observe mode too, and is not a hold."""
+    decision = decide(
+        PR,
+        PullRequestDiff(head_sha="h", files=(change("justfile", "@@\n+a"),)),
+        parse_repo_config("auto_merge = false"),
+        ticket_edited=False,
+        assessor=_Clears(),
+    )
+
+    assert decision.tier is Tier.T2
+    assert not decision.held
+    assert decision.path is DecidingPath.PROTECTED_PATH
+
+
+def test_auto_merge_true_never_holds() -> None:
+    """With auto-merge on, a T1 is not held."""
+    decision = decide(
+        PR,
+        PullRequestDiff(head_sha="h", files=(change("src/a.py", "@@\n+a"),)),
+        CONFIG,
+        ticket_edited=False,
+        assessor=_Clears(),
+    )
+
+    assert decision.tier is Tier.T1
+    assert not decision.held
+
+
 def test_observe_mode_asks_the_assessor_whatever_script_rules_fired() -> None:
-    """A Protected path, a docs PR and a suppression are all judged under the brake."""
+    """A Protected path, a docs PR and a suppression are all judged in observe mode; a rule or T0 still sets the Tier."""
     off = parse_repo_config("auto_merge = false")
-    for files in [
-        (change("justfile", "@@\n+a"),),
-        (change("README.md", "@@\n+a"),),
-        (change("src/a.py", "@@\n+x  # noqa"),),
+    for files, tier in [
+        ((change("justfile", "@@\n+a"),), Tier.T2),
+        ((change("README.md", "@@\n+a"),), Tier.T0),
+        ((change("src/a.py", "@@\n+x  # noqa"),), Tier.T2),
     ]:
         decision = decide(
             PR,
@@ -288,7 +318,7 @@ def test_observe_mode_asks_the_assessor_whatever_script_rules_fired() -> None:
             ticket_edited=False,
             assessor=_Clears(),
         )
-        assert decision.tier is Tier.T2
+        assert decision.tier is tier
         assert decision_record(decision, "tag", "h").assessed_tier is Tier.T1
 
 
@@ -311,7 +341,7 @@ def test_a_paused_repo_in_observe_mode_is_not_assessed() -> None:
 
 
 def test_the_record_says_whether_script_rules_fired() -> None:
-    """Under the brake alone: False. With a Protected path beside it: True."""
+    """Observe mode alone: False. With a Protected path beside it: True."""
     off = parse_repo_config("auto_merge = false")
     src = (change("src/a.py", "@@\n+a"),)
     protected = (change("justfile", "@@\n+a"),)

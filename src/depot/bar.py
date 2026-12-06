@@ -6,8 +6,11 @@ alone. `run_bar` is the one function that talks to the Forge.
 
 A T2 reason can be stacked: every rule that fires is named, and the first one
 fired is the Decision's `path`, which the decision record keeps for `depot export`. A PR no rule sends to T2
-and that is not T0 goes to the Assessor through the `Assessor` seam below; under
-`auto_merge = false` (observe mode) every unpaused PR does, and stays T2.
+and that is not T0 goes to the Assessor through the `Assessor` seam below.
+
+`auto_merge = false` (observe mode) is not a Tier rule: the Tier is computed exactly
+as with it on, and a T0/T1 is only `held` (`needs-jeff`, no merge, no @mention).
+Under it the Assessor also judges every unpaused PR, so its verdict is recorded.
 """
 
 import re
@@ -117,9 +120,11 @@ class Decision:
     files: tuple[FileVerdict, ...]
     path: DecidingPath
     assessment: Assessment | None = None  # set only when the Assessor was asked
-    # A rule other than `auto_merge = false` fired (Pause included): the PR would be T2
-    # without the observe brake too.
+    # A rule fired (Pause included): the PR is T2 whatever the mode.
     script_rules_fired: bool = False
+    # Observe mode (`auto_merge = false`) holds a T0/T1 for Jeff: the Tier is real,
+    # only the merge is held.
+    held: bool = False
 
 
 @lru_cache(maxsize=256)
@@ -223,39 +228,14 @@ def find_suppressions(changes: tuple[FileChange, ...]) -> list[Suppression]:
     return found
 
 
-def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
-    pr: PullRequestRef,
-    diff: PullRequestDiff,
-    config: RepoConfig,
-    *,
-    ticket_edited: bool,
-    assessor: Assessor,
-    paused: str | None = None,
-) -> Decision:
-    """Apply the Bar's deterministic rules, then the Assessor for what is left.
+def _fired_rules(
+    diff: PullRequestDiff, files: tuple[FileVerdict, ...], ticket_edited: bool
+) -> list[tuple[DecidingPath, str]]:
+    """Each reason that sends a PR to T2, with the rule that raised it, in order.
 
-    The Pause check comes first: while `paused` (the Pause issue's URL) is set, every
-    PR is T2 and says so, with no other rule or the Assessor consulted. With
-    `auto_merge = false` (observe first), the PR is T2 whatever else fired, but the
-    Assessor is consulted on every unpaused PR, so its verdict is recorded for
-    `depot status` to compare with Jeff's action. The Decision says whether script
-    rules fired too, so a report can tell the two apart.
+    The first one names the Decision's path.
     """
-    files = tuple(classify_file(change, config) for change in diff.files)
-    if paused is not None:
-        return Decision(
-            Tier.T2,
-            (f"repo is Paused: {paused}",),
-            files,
-            DecidingPath.PAUSE,
-            script_rules_fired=True,
-        )
-    # Each reason with the rule that raised it; the first one fired names the path.
     fired: list[tuple[DecidingPath, str]] = []
-    if not config.auto_merge:
-        fired.append(
-            (DecidingPath.AUTO_MERGE_OFF, "`auto_merge = false` in depot.toml")
-        )
     if ticket_edited:
         fired.append((DecidingPath.EDITED_TICKET, "Ticket edited mid-run"))
     if not diff.files:
@@ -269,6 +249,36 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         (DecidingPath.SUPPRESSION, f"suppression in `{s.path}`: `{s.line}`")
         for s in find_suppressions(diff.files)
     )
+    return fired
+
+
+def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
+    pr: PullRequestRef,
+    diff: PullRequestDiff,
+    config: RepoConfig,
+    *,
+    ticket_edited: bool,
+    assessor: Assessor,
+    paused: str | None = None,
+) -> Decision:
+    """Apply the Bar's deterministic rules, then the Assessor for what is left.
+
+    The Pause check comes first: while `paused` (the Pause issue's URL) is set, every
+    PR is T2 and says so, with no other rule or the Assessor consulted. With
+    `auto_merge = false` (observe first) the Tier is the same as with it on, and a
+    T0/T1 is marked `held`; the Assessor is consulted on every unpaused PR, so its
+    verdict is recorded for `depot status` to compare with Jeff's action.
+    """
+    files = tuple(classify_file(change, config) for change in diff.files)
+    if paused is not None:
+        return Decision(
+            Tier.T2,
+            (f"repo is Paused: {paused}",),
+            files,
+            DecidingPath.PAUSE,
+            script_rules_fired=True,
+        )
+    fired = _fired_rules(diff, files, ticket_edited)
     lines = sum(c.additions + c.deletions for c in diff.files)
     # Over the cap, docs-only is no longer T0: the Assessor judges it like any change.
     is_t0 = bool(
@@ -276,42 +286,61 @@ def decide(  # noqa: PLR0913 - one parameter per input the Bar reads
         and all(f.category is Category.T0 for f in files)
         and lines <= config.t0_max_lines
     )
-    script_fired = any(p is not DecidingPath.AUTO_MERGE_OFF for p, _ in fired)
-    if fired and config.auto_merge:
+    observe = not config.auto_merge
+    t0_reason = f"every file is a T0 path, {lines} changed lines"
+    if fired and not observe:
         return Decision(
             Tier.T2,
             tuple(r for _, r in fired),
             files,
             fired[0][0],
-            script_rules_fired=script_fired,
+            script_rules_fired=True,
         )
-    if is_t0 and not fired:
+    if is_t0 and not fired and not observe:
         return Decision(
             Tier.T0,
-            (f"every file is a T0 path, {lines} changed lines",),
+            (t0_reason,),
             files,
             DecidingPath.T0_RULE,
         )
+    # Observe first asks the Assessor even where a rule settles the Tier, so its
+    # verdict is recorded for `depot status` to compare with Jeff's action.
     verdict = assessor.assess(pr, diff)
     if fired:
-        # Observe first: `auto_merge = false` holds it back (`fired[0]`, since it is
-        # checked first), and the Assessor judges it whatever else fired, so its Tier
-        # is recorded for `depot status` to compare with Jeff's.
+        tier, reasons, path = Tier.T2, tuple(r for _, r in fired), fired[0][0]
+    elif is_t0:
+        tier = Tier.T0
+        reasons = (t0_reason,)
+        path = DecidingPath.T0_RULE
+    else:
+        tier, reasons = verdict.tier, verdict.reasons
+        path = (
+            DecidingPath.FAIL_CLOSED if verdict.fail_closed else DecidingPath.ASSESSOR
+        )
+    if not observe:
+        return Decision(tier, reasons, files, path, verdict)
+    if tier is not verdict.tier:  # a rule settled it: show what the Assessor said too
         reasons = (
-            *(r for _, r in fired),
+            *reasons,
             f"the Assessor would give {verdict.tier.value.upper()}",
             *verdict.reasons,
         )
-        return Decision(
-            Tier.T2,
-            reasons,
-            files,
-            DecidingPath.AUTO_MERGE_OFF,
-            verdict,
-            script_rules_fired=script_fired,
+    held = tier is not Tier.T2
+    if held:
+        reasons = (
+            f"would have auto-merged as {tier.value.upper()}; held for Jeff because "
+            "observe mode is on (`auto_merge = false` in depot.toml)",
+            *reasons,
         )
-    path = DecidingPath.FAIL_CLOSED if verdict.fail_closed else DecidingPath.ASSESSOR
-    return Decision(verdict.tier, verdict.reasons, files, path, verdict)
+    return Decision(
+        tier,
+        reasons,
+        files,
+        path,
+        verdict,
+        script_rules_fired=bool(fired),
+        held=held,
+    )
 
 
 def render_why(decision: Decision, image_tag: str) -> str:
@@ -384,15 +413,16 @@ def run_bar(
         assessor=assessor or NoAssessor(),
         paused=forge.pause_issue(pr.repo),
     )
-    held = forge.read_tier(pr)
-    if held is not None and held.rank > decision.tier.rank:
+    prior = forge.read_tier(pr)
+    if prior is not None and prior.rank > decision.tier.rank:
         decision = replace(
             decision,
-            tier=held,
+            held=decision.held and prior is not Tier.T2,  # T2 waits for Jeff anyway
+            tier=prior,
             reasons=(
                 *decision.reasons,
                 f"this assessment gives {decision.tier.value.upper()}, but Depot never "
-                f"lowers a Tier, so the PR stays {held.value.upper()}",
+                f"lowers a Tier, so the PR stays {prior.value.upper()}",
             ),
         )
     image = claim.image_tag if claim is not None else "unknown"
@@ -401,8 +431,9 @@ def run_bar(
         decision.tier,
         render_why(decision, image),
         # Only a verdict the Assessor could not give is something broken; every other
-        # T2 (observe mode, Protected path, suppression, a T2 verdict) awaits review.
+        # T2 (Protected path, suppression, a T2 verdict) awaits review.
         escalation=decision.path is DecidingPath.FAIL_CLOSED,
+        held=decision.held,
     )
     # The Merge lane re-stamps this Tier onto a later head only if the diff is unchanged.
     forge.record_classification(pr, diff.head_sha, diff.digest)

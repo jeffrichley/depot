@@ -493,7 +493,7 @@ def test_the_clock_is_not_the_since(world: World) -> None:
 def test_an_observed_pr_a_protected_path_made_t2_exports_both_facts(
     world: World,
 ) -> None:
-    """Under the brake with a Protected path: a verdict and `script_rules_fired`."""
+    """In observe mode with a Protected path: a verdict and `script_rules_fired`."""
     world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
     world.forge.script_diff(FileChange(path="justfile", additions=1, patch="@@\n+a"))
     world.runner.script_verdict()
@@ -501,6 +501,6 @@ def test_an_observed_pr_a_protected_path_made_t2_exports_both_facts(
     world.run()
 
     pr = the_pr(world)
-    assert pr["deciding_path"] == "auto_merge_off"
+    assert pr["deciding_path"] == "protected_path"
     assert pr["script_rules_fired"] is True
     assert pr["verdict"] is not None
