@@ -305,7 +305,8 @@ class Daemon:
                 repo,
                 number,
                 f"Depot restarted on {self._host_name} while run `{run_id}` was "
-                "running this Ticket, and no PR was opened. Remove the label to retry.",
+                "running this Ticket, and no PR was opened. Remove the label to retry."
+                f"\n\nTranscript: `{self._runner.transcript_path(repo, run_id)}`",
             )
         log.warning(
             "recovered orphan %s#%s (run %s): %s",

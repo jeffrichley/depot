@@ -479,13 +479,18 @@ class WaystationRunner:
         """
         cutoff = before.timestamp()
         removed = 0
-        try:
-            for path in (self._root / ".transcripts").glob("*/*/*.jsonl"):
+        failures: list[str] = []
+        for path in (self._root / ".transcripts").glob("*/*/*.jsonl"):
+            try:
                 if path.stat().st_mtime < cutoff:
                     path.unlink()
                     removed += 1
-        except OSError as error:
-            raise RunnerError(f"transcripts could not be pruned: {error}") from error
+            except OSError as error:  # one bad file never stops the rest
+                failures.append(f"{path}: {error}")
+        if failures:
+            raise RunnerError(
+                f"{len(failures)} transcripts could not be pruned: {failures[0]}"
+            )
         return removed
 
     def force_push(

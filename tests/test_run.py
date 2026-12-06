@@ -469,5 +469,7 @@ def test_an_escalation_names_the_transcript(world: World) -> None:
     world.run()
 
     reason = world.forge.escalation_reason(REPO, 5) or ""
-    run_id = world.forge.read_claim(REPO, 5).run_id  # type: ignore[union-attr]
+    claim = world.forge.read_claim(REPO, 5)
+    assert claim is not None
+    run_id = claim.run_id
     assert world.runner.transcript_path(REPO, run_id) in reason

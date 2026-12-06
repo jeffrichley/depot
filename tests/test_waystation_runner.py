@@ -15,9 +15,11 @@ import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from waystation import ClaudeCode, NoSandbox, RunFailed, RunSucceeded
+from waystation.agents.protocol import AgentLine
 from waystation.results import HookRaised
 from waystation.testing import ScriptedAgent, ScriptedCommit
 
@@ -36,6 +38,7 @@ from depot.runner.base import (
 )
 from depot.runner.fake import FAKE_IMAGE
 from depot.runner.waystation import (
+    Transcript,
     WaystationRunner,
     assessor_agent,
     check_init_line,
@@ -928,7 +931,14 @@ def test_a_token_in_the_environment_never_reaches_the_transcript(
         commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
         outcome=OUTCOME,
     )
-    runner = make_runner(tmp_path, agent)
+    runner = WaystationRunner(
+        root=tmp_path / "clones",
+        agent=agent,
+        sandbox=lambda _image, token: NoSandbox(
+            env={**IDENTITY, "GH_TOKEN": token.value}
+        ),
+        choose_image=lambda _pin: FAKE_IMAGE,
+    )
     req = request(remote, [])
     secret = ImplementRequest(
         **{
@@ -942,10 +952,12 @@ def test_a_token_in_the_environment_never_reaches_the_transcript(
         }
     )
 
-    report = runner.implement(secret)
+    runner.implement(secret)
 
-    path = Path(runner.transcript_path("o/r", report.result.run_id))
-    assert "ghs_SECRETVALUE" not in path.read_text()
+    root = tmp_path / "clones" / ".transcripts"
+    files = [p for p in root.rglob("*") if p.is_file()]
+    assert files
+    assert all("ghs_SECRETVALUE" not in p.read_text() for p in files)
 
 
 def test_the_assessor_keeps_its_own_transcript_beside_the_run_s(
@@ -1008,3 +1020,32 @@ def test_pruning_removes_transcripts_older_than_the_cutoff_only(
     assert removed == 1
     assert not old.exists()
     assert new.exists()
+
+
+def test_a_transcript_that_cannot_be_written_does_not_fail_the_run(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The transcript is a record: a full disk or bad path never costs the work."""
+    agent = ScriptedAgent(
+        lines=STREAM,
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+    (tmp_path / "clones").mkdir()
+    (tmp_path / "clones" / ".transcripts").write_text("a file, not a directory")
+
+    report = runner.implement(request(remote, []))
+
+    assert isinstance(report.result, RunSucceeded)
+
+
+def test_only_stdout_lines_are_kept_in_the_transcript(tmp_path: Path) -> None:
+    """stderr is not stream-json, so the file stays valid JSONL."""
+    transcript = Transcript(tmp_path, "")
+    ctx = SimpleNamespace(run_id="aaaa1111")
+
+    transcript.see(ctx, AgentLine("stdout", STREAM[0]))  # type: ignore[arg-type]
+    transcript.see(ctx, AgentLine("stderr", "warning: noise"))  # type: ignore[arg-type]
+
+    assert (tmp_path / "aaaa1111.jsonl").read_text() == STREAM[0] + "\n"

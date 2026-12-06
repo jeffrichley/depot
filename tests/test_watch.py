@@ -558,3 +558,26 @@ def test_a_failed_prune_does_not_stop_the_poll_and_shows_in_status(
 
     assert world.runner.requests  # the Ticket still ran
     assert "disk gone" in (world.host_state.transcript_prune_error() or "")
+
+
+def test_a_later_successful_prune_clears_the_recorded_failure(
+    world: WatchWorld,
+) -> None:
+    """A prune that passes on restart removes the status line a failed one left."""
+    world.host_state.set_transcript_prune_error("disk gone")
+
+    world.watch()
+
+    assert world.host_state.transcript_prune_error() is None
+
+
+def test_a_recovered_orphan_escalation_names_the_runs_transcript(
+    world: WatchWorld,
+) -> None:
+    """The dead run's record is the one thing Jeff wants after a restart."""
+    world.leave_orphan(1, "aaaa1111")
+
+    world.watch()
+
+    reason = world.forge.escalation_reason(REPO, 1) or ""
+    assert world.runner.transcript_path(REPO, "aaaa1111") in reason

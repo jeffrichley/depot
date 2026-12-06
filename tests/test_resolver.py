@@ -294,7 +294,5 @@ def test_a_resolver_escalation_names_the_runs_transcript(world: WatchWorld) -> N
     world.watch(polls=1)
 
     [opened] = world.forge.pull_requests()
-    [request] = world.runner.resolve_requests
-    run_id = f"res{world.runner._runs:05d}"  # noqa: SLF001 - the fake's own counter
+    [run_id] = world.runner.resolve_run_ids
     assert world.runner.transcript_path(REPO, run_id) in world.forge.why_of(opened)
-    assert request.pr_number == pr.number

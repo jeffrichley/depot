@@ -94,6 +94,7 @@ class FakeRunner:
         default_factory=list
     )
     resolve_requests: list[ResolveRequest] = field(default_factory=list)
+    resolve_run_ids: list[str] = field(default_factory=list)
     force_pushes: list[ForcePush] = field(default_factory=list)
     _resolve_script: list[_ScriptedResolve] = field(default_factory=list)
     _resolve_heads: dict[str, _ScriptedResolve] = field(default_factory=dict)
@@ -402,6 +403,7 @@ class FakeRunner:
             raise RunnerError(self._resolve_unavailable)
         self._runs += 1
         run_id = f"res{self._runs:05d}"
+        self.resolve_run_ids.append(run_id)
         try:
             request.on_start(RunStarted(run_id=run_id, image=self.image))
         except Exception as exc:
