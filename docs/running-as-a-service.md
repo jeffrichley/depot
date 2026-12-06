@@ -94,3 +94,7 @@ launchd stops a job with SIGTERM, which does not let Tickets finish; the next st
 ## The daily image refresh
 
 The daemon checks once a day for a newer Claude Code or Pocock plugin. If one is found it builds and smoke-checks a new `depot-sandbox` image (Claude Code version, the drill-sergeant agent guide, the plugin in the init line) in the background; new claims switch to it only after the check passes, and running Tickets finish on the image they started with. A failed build or check keeps the old image and logs, with no Escalation. Set `image_pin` in the host config to a tag from `depot image list` to stop the refresh and pin that image.
+
+## Where run transcripts live
+
+Each agent run's raw stream-json lines go to `<clones root>/.transcripts/<owner>/<repo>/<run_id>.jsonl`, one file per run, written line by line as the agent streams. The clones root is `$XDG_STATE_HOME/depot/clones` (default `~/.local/state/depot/clones`). Assessor runs write `<run_id>.assessor.jsonl` beside it. Only the agent's stdout stream is kept; the credential env is never written. `depot watch` prunes files older than 30 days on start. Use `jq` on a file to answer "why did the agent do X".

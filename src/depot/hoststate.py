@@ -74,6 +74,14 @@ class HostState(Protocol):
         """Record the time of a delivery whose signature verified."""
         ...
 
+    def transcript_prune_error(self) -> str | None:
+        """Why the last prune of old run transcripts failed, or None when it did not."""
+        ...
+
+    def set_transcript_prune_error(self, error: str | None) -> None:
+        """Record why a prune failed, or (None) that the latest one passed."""
+        ...
+
     # --- depot status (ticket #39) ---
 
     def record_poll(self, at: datetime) -> None:
@@ -94,6 +102,7 @@ class MemoryHostState:
         self._broken: ImageBroken | None = None
         self._webhook = WebhookState()
         self._last_poll: datetime | None = None
+        self._prune_error: str | None = None
 
     def limit_wait(self, now: datetime) -> LimitWait | None:
         """The wait, unless it has passed."""
@@ -129,6 +138,14 @@ class MemoryHostState:
     def record_webhook_delivery(self, at: datetime) -> None:
         """Keep the time of the latest verified delivery."""
         self._webhook = replace(self._webhook, last_delivery=at)
+
+    def transcript_prune_error(self) -> str | None:
+        """Why the last prune failed, if it did."""
+        return self._prune_error
+
+    def set_transcript_prune_error(self, error: str | None) -> None:
+        """Keep why the last prune failed, or clear it."""
+        self._prune_error = error
 
     def record_poll(self, at: datetime) -> None:
         """Keep the time of the latest poll."""
@@ -173,6 +190,8 @@ class FileHostState(MemoryHostState):
             )
         except (ValueError, KeyError, TypeError, AttributeError):
             self._webhook = WebhookState()
+        error = data.get("transcript_prune_error") if isinstance(data, dict) else None
+        self._prune_error = error if isinstance(error, str) else None
         try:
             self._last_poll = datetime.fromisoformat(data["last_poll"])
         except (ValueError, KeyError, TypeError):
@@ -226,6 +245,11 @@ class FileHostState(MemoryHostState):
         super().record_webhook_delivery(at)
         self._write()
 
+    def set_transcript_prune_error(self, error: str | None) -> None:
+        """Record the prune's failure (or its passing) and write it down."""
+        super().set_transcript_prune_error(error)
+        self._write()
+
     def record_poll(self, at: datetime) -> None:
         """Record the poll and write it down."""
         super().record_poll(at)
@@ -252,6 +276,8 @@ class FileHostState(MemoryHostState):
             "listening_port": self._webhook.listening_port,
             "last_delivery": last.isoformat() if last else None,
         }
+        if self._prune_error is not None:
+            data["transcript_prune_error"] = self._prune_error
         if self._last_poll is not None:
             data["last_poll"] = self._last_poll.isoformat()
         self._path.parent.mkdir(parents=True, exist_ok=True)

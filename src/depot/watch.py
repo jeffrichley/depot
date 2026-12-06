@@ -52,6 +52,9 @@ from depot.selector import RepoSkip, RepoSkipReason, build_plan
 
 log = logging.getLogger("depot.watch")
 
+# How long a run's transcript is kept on the host.
+TRANSCRIPT_KEEP = timedelta(days=30)
+
 
 class AlreadyWatchingError(Exception):
     """Another `depot watch` holds this host's lock."""
@@ -216,6 +219,7 @@ class Daemon:
         if not self._recovered:
             self._recovered = True
             self.recover(host)
+            self.prune_transcripts()
         for step in list(self.steps):
             try:
                 step(ctx)
@@ -252,6 +256,18 @@ class Daemon:
         self._executor.shutdown(wait=True)
 
     # --- Startup recovery ---
+
+    def prune_transcripts(self) -> None:
+        """Delete run transcripts older than `TRANSCRIPT_KEEP`; a failure shows in `depot status`."""
+        try:
+            removed = self._runner.prune_transcripts(self._clock() - TRANSCRIPT_KEEP)
+        except RunnerError as error:
+            log.error("cannot prune transcripts: %s", error)
+            self._host_state.set_transcript_prune_error(str(error))
+            return
+        self._host_state.set_transcript_prune_error(None)
+        if removed:
+            log.info("pruned %s old run transcripts", removed)
 
     def recover(self, host: HostConfig) -> list[Recovered]:
         """Settle every Ticket this host left running, then reap only its runs.
