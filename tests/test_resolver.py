@@ -283,3 +283,18 @@ def test_a_resolve_patch_too_big_for_a_comment_is_attached_whole(
     [saved] = world.runner.saved_patches.values()
     assert "+line 19999" in saved
     assert "+line 19999" not in why
+
+
+def test_a_resolver_escalation_names_the_runs_transcript(world: WatchWorld) -> None:
+    """A Resolver run that gave up leaves its transcript path in the T2 reason."""
+    pr = open_pr(world, DOCS)
+    conflict(world, pr)
+    world.runner.script_resolve_failure()
+
+    world.watch(polls=1)
+
+    [opened] = world.forge.pull_requests()
+    [request] = world.runner.resolve_requests
+    run_id = f"res{world.runner._runs:05d}"  # noqa: SLF001 - the fake's own counter
+    assert world.runner.transcript_path(REPO, run_id) in world.forge.why_of(opened)
+    assert request.pr_number == pr.number

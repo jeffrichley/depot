@@ -119,17 +119,39 @@ def resolve_conflict(
 ) -> None:
     """Resolve `head`'s conflict with a Resolver run, or escalate it as T2."""
     ref = head.ref
+    runs: list[
+        str
+    ] = []  # the run ids started, so an escalation can point at the record
     try:
-        _resolve(forge, runner, host, head)
+        _resolve(forge, runner, host, head, runs)
     except _Escalate as why:
         log.warning("escalating %s#%s: %s", ref.repo, ref.number, why)
-        escalate(forge, ref, f"The Resolver could not settle a merge conflict: {why}")
+        escalate(
+            forge,
+            ref,
+            f"The Resolver could not settle a merge conflict: {why}"
+            + _transcript_note(runner, ref.repo, runs),
+        )
     except (ForgeError, RunnerError, ConfigError) as error:
         log.error("resolver failed on %s#%s: %s", ref.repo, ref.number, error)
-        escalate(forge, ref, f"The Resolver could not run: {error}")
+        escalate(
+            forge,
+            ref,
+            f"The Resolver could not run: {error}"
+            + _transcript_note(runner, ref.repo, runs),
+        )
 
 
-def _resolve(forge: Forge, runner: Runner, host: HostConfig, head: LanePR) -> None:
+def _transcript_note(runner: Runner, repo: str, runs: list[str]) -> str:
+    """A line naming the transcript of the run that just started, if one did."""
+    if not runs:
+        return ""
+    return f"\n\nTranscript: `{runner.transcript_path(repo, runs[-1])}`"
+
+
+def _resolve(
+    forge: Forge, runner: Runner, host: HostConfig, head: LanePR, runs: list[str]
+) -> None:
     ref = head.ref
     if forge.resolve_count(ref) >= MAX_RESOLVES:
         raise _Escalate(
@@ -156,7 +178,7 @@ def _resolve(forge: Forge, runner: Runner, host: HostConfig, head: LanePR) -> No
         image_pin=host.image_pin,
         agent_wall=host.agent_wall,
         agent_silence=host.agent_silence,
-        on_start=lambda started: _record(forge, ref, started),
+        on_start=lambda started: _record(forge, ref, started, runs),
     )
     result = _checked(runner.resolve(request).result)
     if (
@@ -227,5 +249,8 @@ def _checked(result: RunResult[ResolveOutcome]) -> RunSucceeded[ResolveOutcome]:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _record(forge: Forge, ref: PullRequestRef, started: RunStarted) -> None:
+def _record(
+    forge: Forge, ref: PullRequestRef, started: RunStarted, runs: list[str]
+) -> None:
+    runs.append(started.run_id)
     forge.record_resolve(ref, started.run_id)
