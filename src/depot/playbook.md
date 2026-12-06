@@ -125,7 +125,8 @@ wrong is high. Flag only what the diff touches, with a quoted line.
 - `security`: input handling, injection, deserialisation, permissions, network exposure,
   crypto, or anything that widens what an attacker or caller can do.
 - `auth/secrets`: authentication, authorisation, tokens, keys, credentials, or how
-  secrets are read, stored or logged.
+  secrets are read, stored or logged. The automatic `GITHUB_TOKEN` in a read-only CI job,
+  which CI integrity allows, is not this flag, nor `security`.
 - `data loss/migration`: deletes, overwrites, schema or data migrations, changes to
   retention, or anything that cannot be undone from git alone.
 - `concurrency`: threads, async code, locks, shared state, retries, ordering or race
@@ -267,8 +268,10 @@ Read the workflow files before the change as well as after (the diff shows both)
   gitleaks;
 - narrows triggers so the Gate stops running on pull requests (an `on:` change, a new
   `paths`, `branches` or `if:` filter on the required check);
-- uses secrets, or `pull_request_target`, or write `permissions:`, in a job a pull request
-  can trigger;
+- in a job a pull request can trigger: reads a secret by name (`secrets.<NAME>`), uses
+  `pull_request_target`, or grants write `permissions:`. The automatic
+  `secrets.GITHUB_TOKEN` is the one exception: in a job whose permissions (its own
+  `permissions:`, else the workflow's) are all `read` or `none`, it is `preserved`;
 - sends data out: `curl`, `wget` or uploads to a host the repo does not already use, or
   a third-party action not pinned to a full commit SHA;
 - changes runner labels (`runs-on`) to ones the repo does not use anywhere else.
