@@ -104,16 +104,52 @@ def test_a_new_comment_mid_run_is_t2(world: World) -> None:
     assert world.forge.tier_of(pr_of(world)) is Tier.T2
 
 
-def test_auto_merge_false_sends_a_docs_pr_to_t2(world: World) -> None:
-    """The per-repo brake: `auto_merge = false` makes even a docs PR T2."""
+def test_auto_merge_false_labels_a_docs_pr_t0_but_holds_it_for_jeff(
+    world: World,
+) -> None:
+    """Observe mode: the real Tier (T0), needs-jeff, out of the lane, no @mention."""
     world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
     world.forge.script_diff(docs())
+    world.runner.script_verdict()
+
+    world.run()
+
+    pr = pr_of(world)
+    assert world.forge.tier_of(pr) is Tier.T0
+    assert world.forge.pr_escalated(pr)
+    assert not world.forge.waits_for_merge_lane(pr)
+    assert "observe mode" in world.forge.why_of(pr)
+    assert world.forge.mentions(REPO) == []
+
+
+def test_auto_merge_false_labels_a_clean_change_t1_but_holds_it_for_jeff(
+    world: World,
+) -> None:
+    """Observe mode, an Assessor T1: labelled T1, held, waiting, no @mention."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    world.forge.script_diff(FileChange(path="src/a.py", additions=2, patch="@@\n+a"))
+    world.runner.script_verdict()
+
+    world.run()
+
+    pr = pr_of(world)
+    assert world.forge.tier_of(pr) is Tier.T1
+    assert world.forge.pr_escalated(pr)
+    assert not world.forge.waits_for_merge_lane(pr)
+    assert world.forge.mentions(REPO) == []
+
+
+def test_auto_merge_false_keeps_a_protected_path_t2(world: World) -> None:
+    """Observe mode with a Protected path: T2 with the Protected reason."""
+    world.forge.add_repo(REPO, depot_toml="auto_merge = false\n")
+    world.forge.script_diff(docs(), FileChange(path="justfile", additions=1))
+    world.runner.script_verdict()
 
     world.run()
 
     pr = pr_of(world)
     assert world.forge.tier_of(pr) is Tier.T2
-    assert "auto_merge" in world.forge.why_of(pr)
+    assert "justfile" in world.forge.why_of(pr)
 
 
 def test_a_pr_the_assessor_would_judge_stays_t2_until_it_lands(world: World) -> None:

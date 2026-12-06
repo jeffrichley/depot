@@ -1,12 +1,14 @@
 """Observe first: how often the Assessor's verdict matched what Jeff did.
 
-A repo starts with `auto_merge = false`, so every PR goes to Jeff with the Assessor's
-verdict recorded. Once about `ENOUGH` verdicts match Jeff's calls, he turns auto-merge on.
+A repo starts with `auto_merge = false` (observe mode), so every PR goes to Jeff with
+the Assessor's verdict recorded; the PR keeps its real Tier label, and observe mode
+only holds the merge. Once about `ENOUGH` verdicts match Jeff's calls, he turns auto-merge on.
 
 Among a repo's recent Depot PRs, only those Jeff acted on count: he merged one himself,
 or closed it unmerged. A PR still open, one Depot merged, and one with no verdict (the
 repo was Paused, a rule made it T2 with `auto_merge = true`, or the Assessor failed closed)
-are left out. A PR script rules made T2 anyway still counts under observe mode.
+are left out. A PR script rules made T2 anyway still counts under observe mode, compared
+by the Assessor's own verdict tier (`assessed_tier`), not by the label.
 
 - T1 verdict: agreed if Jeff merged it unchanged (no commit by anyone but Depot after
   the verdict); disagreed if he changed it or closed it.

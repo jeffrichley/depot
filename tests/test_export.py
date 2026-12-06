@@ -501,6 +501,6 @@ def test_an_observed_pr_a_protected_path_made_t2_exports_both_facts(
     world.run()
 
     pr = the_pr(world)
-    assert pr["deciding_path"] == "auto_merge_off"
+    assert pr["deciding_path"] == "protected_path"
     assert pr["script_rules_fired"] is True
     assert pr["verdict"] is not None

@@ -464,12 +464,22 @@ class FakeForge:
         return self._tiers.get(pr.number)
 
     def set_tier(
-        self, pr: PullRequestRef, tier: Tier, why: str, *, escalation: bool = False
+        self,
+        pr: PullRequestRef,
+        tier: Tier,
+        why: str,
+        *,
+        escalation: bool = False,
+        held: bool = False,
     ) -> None:
         """Replace the PR's Tier, edit its one why-comment, set its needs-jeff."""
         self._tiers[pr.number] = tier
         self._whys[pr.number] = why
-        if tier is Tier.T2:
+        if held and tier is not Tier.T2:
+            self._pr_escalated.add(pr.number)
+            self._lane.discard(pr.number)
+            self._merging.discard(pr.number)
+        elif tier is Tier.T2:
             if escalation and pr.number not in self._pr_mentioned:
                 self._pr_mentioned.add(pr.number)  # a re-stamp does not mention again
                 self._mentions.append((pr.repo, f"pr#{pr.number}"))
@@ -813,6 +823,12 @@ class FakeForge:
             if self._issue_url(pause.number) == url:
                 pause.is_open = False
                 pause.closed_at = self._clock()
+
+    def release_hold(self, pr: PullRequestRef) -> None:
+        """Jeff removes `depot:needs-jeff` from a PR held by observe mode: it joins the lane."""
+        self._pr_escalated.discard(pr.number)
+        self._lane.add(pr.number)
+        self._queued.setdefault(pr.number, (self._clock(), len(self._queued)))
 
     def remove_needs_jeff(self, repo: str, number: int) -> None:
         """Jeff removes `depot:needs-jeff` from a Ticket: it is back in line."""

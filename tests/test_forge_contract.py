@@ -595,6 +595,23 @@ def test_a_t0_pr_waits_in_the_lane_until_marked_head_and_t2_leaves_it(
     assert ref not in [e.ref for e in world.forge.lane_queue(world.repo)]
 
 
+def test_a_held_t1_keeps_its_tier_but_is_not_in_the_lane(world: World) -> None:
+    """Observe mode holds the merge: a held T1 reads T1 and needs Jeff, outside the lane."""
+    if world.new_branch is None:
+        pytest.skip("this world cannot make branches")
+    number = ticket_of(world)
+    world.forge.claim_ticket(world.repo, number, sample_claim())
+    pr = world.forge.open_pr(
+        world.repo, number, world.new_branch(number), "feat: a thing", "body"
+    )
+    ref = PullRequestRef(repo=pr.repo, number=pr.number)
+
+    world.forge.set_tier(ref, Tier.T1, "clean, held", held=True)
+
+    assert world.forge.read_tier(ref) is Tier.T1
+    assert ref not in [e.ref for e in world.forge.lane_queue(world.repo)]
+
+
 def test_a_classification_is_read_back_and_replaced_by_the_next_record(
     world: World,
 ) -> None:

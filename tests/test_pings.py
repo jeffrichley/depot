@@ -40,14 +40,14 @@ def the_pr(world: WatchWorld) -> PullRequest:
 def test_an_observe_mode_pr_waits_in_the_needs_jeff_queue_without_a_mention(
     world: WatchWorld,
 ) -> None:
-    """`auto_merge = false`: T2, queued for Jeff, no @mention however many polls."""
+    """`auto_merge = false`: the real Tier (T0), queued for Jeff, no @mention."""
     world.forge.add_repo(REPO, depot_toml=f"{TOML}auto_merge = false\n")
     world.add_ticket(1)
     world.forge.script_diff(DOCS)
 
     world.watch(polls=3)
 
-    assert world.forge.tier_of(the_pr(world)) is Tier.T2
+    assert world.forge.tier_of(the_pr(world)) is Tier.T0
     assert world.forge.pr_escalated(the_pr(world))
     assert world.forge.mentions(REPO) == []
 

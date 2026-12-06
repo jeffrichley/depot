@@ -376,7 +376,7 @@ class DecidingPath(StrEnum):
     """Which rule settled a PR's Tier; with stacked rules, the first that fired."""
 
     PAUSE = "pause"
-    AUTO_MERGE_OFF = "auto_merge_off"
+    AUTO_MERGE_OFF = "auto_merge_off"  # legacy: observe mode no longer sets the Tier
     EDITED_TICKET = "edited_ticket"
     NO_FILES = "no_files"
     PROTECTED_PATH = "protected_path"
@@ -419,13 +419,12 @@ class DecisionRecord(BaseModel):
         None  # None when it was not asked (a Pause; a rule, T0 or docs with auto_merge on)
     )
     # The Tier the Assessor's own verdict gave, kept apart from `tier` because a rule
-    # (`auto_merge = false`) can still make the PR T2. None: it gave no verdict.
+    # (Protected path, T0) can settle `tier` without it. None: it gave no verdict.
     assessed_tier: Tier | None = None
 
     attempts: int | None = None  # Assessor tries used: 2 means the retry ran
     timed_out: bool = False
-    # A rule besides `auto_merge = false` fired (Protected path, suppression, Pause...),
-    # so the PR was T2 anyway. None: a record from before this was kept.
+    # A rule fired (Protected path, suppression, Pause...), so the PR was T2 anyway. None: a record from before this was kept.
     script_rules_fired: bool | None = None
 
     @property
@@ -646,7 +645,13 @@ class Forge(Protocol):
         ...
 
     def set_tier(
-        self, pr: PullRequestRef, tier: Tier, why: str, *, escalation: bool = False
+        self,
+        pr: PullRequestRef,
+        tier: Tier,
+        why: str,
+        *,
+        escalation: bool = False,
+        held: bool = False,
     ) -> None:
         """Stamp `pr` with `tier` and state `why` in its one why-comment.
 
@@ -654,9 +659,12 @@ class Forge(Protocol):
         never duplicated; T2 carries `depot:needs-jeff` and the why-comment starts
         "Waiting for Jeff's review", with no @mention. Only a T2 stamped with
         `escalation=True` (something broke: see the glossary's Escalation vs review)
-        @-mentions the owner, once however often it is re-stamped. T0/T1 do neither;
-        T0/T1 wait for the Merge lane; a decision recorded by `record_decision` is
-        kept, since it names what the Bar decided, not the current Tier.
+        @-mentions the owner, once however often it is re-stamped. T0/T1 do neither
+        and wait for the Merge lane, unless `held=True` (observe mode,
+        `auto_merge = false`): then the Tier label stays T0/T1, but the PR is stamped
+        like a review-only T2 (`depot:needs-jeff`, "Waiting for Jeff's review", no
+        @mention) and is not in `lane_queue`. A decision recorded by `record_decision`
+        is kept, since it names what the Bar decided, not the current Tier.
         """
         ...
 
@@ -665,7 +673,9 @@ class Forge(Protocol):
     def lane_queue(self, repo: str) -> list[LanePR]:
         """The open T0/T1 PRs of `repo` whose Ticket is in review, oldest why-comment first.
 
-        T2 never appears, and neither does a PR that is closed or merged. The one
+        T2 never appears, nor does a T0/T1 held by observe mode (it carries
+        `depot:needs-jeff`; removing that label releases it), nor a PR that is closed
+        or merged. The one
         marked `merging` is the lane head.
         """
         ...
