@@ -871,3 +871,140 @@ def test_a_branch_diff_refuses_a_branch_that_is_not_the_reviewed_head(
 
     with pytest.raises(RunnerError, match="is at"):
         runner.branch_diff("o/r", str(bare), "depot/5-abc", "0" * 40)
+
+
+# --- transcripts (ticket #70) -----------------------------------------------------------
+
+
+STREAM = [
+    json.dumps(GOOD_INIT),
+    json.dumps({"type": "assistant", "message": {"content": "thinking"}}),
+    json.dumps({"type": "user", "message": {"content": "tool result"}}),
+]
+
+
+def test_a_ticket_run_leaves_every_stream_line_in_order_in_its_transcript(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The transcript is the agent's raw lines, in order, at `<root>/.transcripts/o/r/<run_id>.jsonl`."""
+    agent = ScriptedAgent(
+        lines=STREAM,
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+
+    report = runner.implement(request(remote, []))
+
+    path = Path(runner.transcript_path("o/r", report.result.run_id))
+    assert path == tmp_path / "clones" / ".transcripts" / "o" / "r" / (
+        f"{report.result.run_id}.jsonl"
+    )
+    assert path.read_text().splitlines()[: len(STREAM)] == STREAM
+
+
+def test_a_run_killed_by_its_wall_clock_still_leaves_its_partial_transcript(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Lines are written as they stream, so a run stopped mid-way keeps what it said."""
+    agent = ScriptedAgent(lines=STREAM, linger=True)
+    runner = make_runner(tmp_path, agent)
+    req = request(remote, [])
+    short = ImplementRequest(**{**req.__dict__, "agent_wall": 3, "agent_silence": 3})
+
+    report = runner.implement(short)
+
+    assert isinstance(report.result, RunFailed)
+    path = Path(runner.transcript_path("o/r", report.result.run_id))
+    assert path.read_text().splitlines() == STREAM
+
+
+def test_a_token_in_the_environment_never_reaches_the_transcript(
+    tmp_path: Path, remote: Path
+) -> None:
+    """The sandbox token goes in the container's env; no line the agent prints carries it."""
+    agent = ScriptedAgent(
+        lines=STREAM,
+        commits=[ScriptedCommit("feat: a", {"a.txt": "1"})],
+        outcome=OUTCOME,
+    )
+    runner = make_runner(tmp_path, agent)
+    req = request(remote, [])
+    secret = ImplementRequest(
+        **{
+            **req.__dict__,
+            "sandbox_token": Token(
+                value="ghs_SECRETVALUE",
+                expires_at=req.sandbox_token.expires_at,
+                repositories=("r",),
+                permissions={"contents": "read"},
+            ),
+        }
+    )
+
+    report = runner.implement(secret)
+
+    path = Path(runner.transcript_path("o/r", report.result.run_id))
+    assert "ghs_SECRETVALUE" not in path.read_text()
+
+
+def test_the_assessor_keeps_its_own_transcript_beside_the_run_s(
+    tmp_path: Path, remote: Path
+) -> None:
+    """An Assessor run's lines go to `<run_id>.assessor.jsonl`."""
+    runner = make_runner(tmp_path, ScriptedAgent())
+    runner.implement(request(remote, []))  # makes the clone
+    head = git(tmp_path / "clones" / "o" / "r", "rev-parse", "FETCH_HEAD")
+    verdict = {
+        "ticket_match": "full",
+        "scope_creep": "none",
+        "test_integrity": "clean",
+        "test_adequacy": "adequate",
+        "risk_flags": [],
+        "complexity": "low",
+        "findings": [],
+        "escalate": False,
+        "head_sha": head,
+        "summary": "ok",
+    }
+    runner = make_runner(tmp_path, ScriptedAgent(lines=STREAM, outcome=verdict))
+    req = request(remote, [])
+    assess = AssessRequest(
+        repo="o/r",
+        pr_number=None,
+        branch="main",
+        head_sha=head,
+        prompt="review",
+        model="m",
+        sandbox_token=req.sandbox_token,
+        fetch_url=str(remote),
+        image_pin=None,
+        agent_wall=60,
+        agent_silence=60,
+    )
+
+    report = runner.assess(assess)
+
+    path = Path(runner.transcript_path("o/r", report.result.run_id, assessor=True))
+    assert path.name == f"{report.result.run_id}.assessor.jsonl"
+    assert path.read_text().splitlines()[: len(STREAM)] == STREAM
+
+
+def test_pruning_removes_transcripts_older_than_the_cutoff_only(
+    tmp_path: Path,
+) -> None:
+    """Files past 30 days go, newer ones stay."""
+    runner = make_runner(tmp_path, ScriptedAgent())
+    old = Path(runner.transcript_path("o/r", "aaaa1111"))
+    new = Path(runner.transcript_path("o/r", "bbbb2222"))
+    old.parent.mkdir(parents=True)
+    old.write_text("x\n")
+    new.write_text("y\n")
+    long_ago = (datetime.now(UTC) - timedelta(days=31)).timestamp()
+    os.utime(old, (long_ago, long_ago))
+
+    removed = runner.prune_transcripts(datetime.now(UTC) - timedelta(days=30))
+
+    assert removed == 1
+    assert not old.exists()
+    assert new.exists()
