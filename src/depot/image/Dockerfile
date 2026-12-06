@@ -55,6 +55,16 @@ RUN test -n "$PLUGIN_VERSION" \
  && claude plugin marketplace add mattpocock/skills \
  && claude plugin install mattpocock-skills@mattpocock
 
+# Only the Pocock code-review: the built-in skill of the same name is turned off, so a
+# bare `code-review` (as `/implement` calls it) cannot reach the built-in one. Merged
+# into the settings the plugin install wrote, which enable the plugin.
+RUN uv run --no-project python -c 'import json, pathlib; \
+p = pathlib.Path.home() / ".claude" / "settings.json"; \
+d = json.loads(p.read_text()) if p.exists() else {}; \
+d.setdefault("skillOverrides", {})["code-review"] = "off"; \
+p.write_text(json.dumps(d, indent=2) + "\n")' \
+ && grep -q '"code-review": "off"' /home/agent/.claude/settings.json
+
 # pytest-drill-sergeant's agent guide, so the implementer writes tests to the rules the Bar
 # checks. Pinned by hand to a full commit SHA (handbook infrastructure.md, "In-house tool
 # pins"); Renovate does not move it. The guide lives outside any auto-loaded skill folder

@@ -185,6 +185,14 @@ def test_the_recipe_gates_the_guide_on_a_python_repo() -> None:
     assert "/home/agent/.claude/CLAUDE.md" in recipe
 
 
+def test_the_recipe_turns_off_the_builtin_code_review() -> None:
+    """Only the Pocock code-review is reachable: the built-in one is turned off."""
+    recipe = (sandbox_image.RECIPE_DIR / "Dockerfile").read_text()
+
+    assert '["code-review"] = "off"' in recipe
+    assert recipe.index("skillOverrides") > recipe.index("claude plugin install")
+
+
 def test_build_without_versions_resolves_the_newest(
     cli: CliRunner, fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
